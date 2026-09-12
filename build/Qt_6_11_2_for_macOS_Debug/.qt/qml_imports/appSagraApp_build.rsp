@@ -1,0 +1,14 @@
+-rootPath
+/Users/gianmaria/Documents/Progetti/SagraApp
+-cmake-output
+-output-file
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/.qt/qml_imports/appSagraApp_build.cmake
+-importPath
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug
+-importPath
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/SagraApp
+-importPath
+/Users/gianmaria/Qt/6.11.2/macos/qml
+-qrcFiles
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/.qt/rcc/qmake_SagraApp.qrc
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/.qt/rcc/appSagraApp_raw_qml_0.qrc

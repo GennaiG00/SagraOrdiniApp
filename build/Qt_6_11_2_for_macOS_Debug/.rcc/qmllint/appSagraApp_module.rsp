@@ -1,0 +1,14 @@
+-I
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug
+-I
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/SagraApp
+-I
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug
+-I
+/Users/gianmaria/Qt/6.11.2/macos/qml
+--resource
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/.qt/rcc/qmake_SagraApp.qrc
+--resource
+/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/.qt/rcc/appSagraApp_raw_qml_0.qrc
+--module
+SagraApp

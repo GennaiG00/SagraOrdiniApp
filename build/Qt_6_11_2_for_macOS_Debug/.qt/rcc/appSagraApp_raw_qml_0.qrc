@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/qt/qml/SagraApp/">
+    <file alias="Main.qml">/Users/gianmaria/Documents/Progetti/SagraApp/Main.qml</file>
+  </qresource>
+</RCC>
+

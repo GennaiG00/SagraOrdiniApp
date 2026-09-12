@@ -1,0 +1,223 @@
+{
+	"configurations" : 
+	[
+		{
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-Debug-b3fe998b9853135ad590.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.16"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0,
+						1,
+						2,
+						3,
+						4,
+						5,
+						6,
+						7,
+						8,
+						9,
+						10,
+						11,
+						12,
+						13,
+						14,
+						15,
+						16,
+						17,
+						18
+					]
+				}
+			],
+			"name" : "Debug",
+			"projects" : 
+			[
+				{
+					"directoryIndexes" : 
+					[
+						0
+					],
+					"name" : "SagraApp",
+					"targetIndexes" : 
+					[
+						0,
+						1,
+						2,
+						3,
+						4,
+						5,
+						6,
+						7,
+						8,
+						9,
+						10,
+						11,
+						12,
+						13,
+						14,
+						15,
+						16,
+						17,
+						18
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "all_aotstats::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-all_aotstats-Debug-4b4c55090c62daa0bd27.json",
+					"name" : "all_aotstats",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "all_qmllint::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-all_qmllint-Debug-9385b7bef16b9ff3f8d1.json",
+					"name" : "all_qmllint",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "all_qmllint_json::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-all_qmllint_json-Debug-1df135714173a5305593.json",
+					"name" : "all_qmllint_json",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "all_qmllint_module::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-all_qmllint_module-Debug-b4ae77b7807d2c2a7cfa.json",
+					"name" : "all_qmllint_module",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "all_qmltyperegistrations::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-all_qmltyperegistrations-Debug-750e7fc50e85ae813589.json",
+					"name" : "all_qmltyperegistrations",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp-Debug-34b08eeaed3f011b2305.json",
+					"name" : "appSagraApp",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_autogen::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_autogen-Debug-8200bc72daeb86999617.json",
+					"name" : "appSagraApp_autogen",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_autogen_timestamp_deps::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_autogen_timestamp_deps-Debug-80670287a3e8d6322131.json",
+					"name" : "appSagraApp_autogen_timestamp_deps",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_copy_qml::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_copy_qml-Debug-78b311e2adf5731ece16.json",
+					"name" : "appSagraApp_copy_qml",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_copy_res::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_copy_res-Debug-7bfa49095830d2153b63.json",
+					"name" : "appSagraApp_copy_res",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_qmlimportscan::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_qmlimportscan-Debug-03fa5fd2a7769e7a56f7.json",
+					"name" : "appSagraApp_qmlimportscan",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_qmllint::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_qmllint-Debug-5430b6e65b4e4662e261.json",
+					"name" : "appSagraApp_qmllint",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_qmllint_json::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_qmllint_json-Debug-ceb742f504a683405224.json",
+					"name" : "appSagraApp_qmllint_json",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_qmllint_module::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_qmllint_module-Debug-8ae00340a08e1ec81f58.json",
+					"name" : "appSagraApp_qmllint_module",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "appSagraApp_qmltyperegistration::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-appSagraApp_qmltyperegistration-Debug-6b260358c3413c4f0a77.json",
+					"name" : "appSagraApp_qmltyperegistration",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "clean_qml_context_properties::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-clean_qml_context_properties-Debug-3184d086ffd5afb3ef73.json",
+					"name" : "clean_qml_context_properties",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "dump_qml_context_properties::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-dump_qml_context_properties-Debug-a62453c27d425e71db30.json",
+					"name" : "dump_qml_context_properties",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "generate_qmlls_build_ini_file::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-generate_qmlls_build_ini_file-Debug-4a4206bed46e93b10bda.json",
+					"name" : "generate_qmlls_build_ini_file",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "module_appSagraApp_aotstats_target::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-module_appSagraApp_aotstats_target-Debug-2d73e9437db265b29d46.json",
+					"name" : "module_appSagraApp_aotstats_target",
+					"projectIndex" : 0
+				}
+			]
+		}
+	],
+	"kind" : "codemodel",
+	"paths" : 
+	{
+		"build" : "/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug",
+		"source" : "/Users/gianmaria/Documents/Progetti/SagraApp"
+	},
+	"version" : 
+	{
+		"major" : 2,
+		"minor" : 7
+	}
+}

@@ -1,0 +1,28 @@
+{
+    "archivio": "Prova1",
+    "incasso_totale": 17,
+    "prodotti_venduti": [
+        {
+            "nome": "Alberto Stasi",
+            "quantita_venduta": 1,
+            "totale_incassato": 2
+        },
+        {
+            "nome": "Aldo Moro",
+            "quantita_venduta": 1,
+            "totale_incassato": 10
+        },
+        {
+            "nome": "Peni griglaiti",
+            "quantita_venduta": 1,
+            "totale_incassato": 5
+        },
+        {
+            "nome": "Piero Angela",
+            "quantita_venduta": 1,
+            "totale_incassato": 0
+        }
+    ],
+    "timestamp": "2026-09-12T14:39:51",
+    "totale_ordini": 1
+}

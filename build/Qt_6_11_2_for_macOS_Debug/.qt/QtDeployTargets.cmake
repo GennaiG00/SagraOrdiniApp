@@ -1,0 +1,2 @@
+set(__QT_DEPLOY_TARGET_appSagraApp_FILE /Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/appSagraApp.app/Contents/MacOS/appSagraApp)
+set(__QT_DEPLOY_TARGET_appSagraApp_TYPE EXECUTABLE)

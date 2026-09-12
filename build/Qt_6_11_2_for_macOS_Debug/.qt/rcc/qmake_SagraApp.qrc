@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/qt/qml/SagraApp">
+    <file alias="qmldir">/Users/gianmaria/Documents/Progetti/SagraApp/build/Qt_6_11_2_for_macOS_Debug/SagraApp/qmldir</file>
+  </qresource>
+</RCC>
+

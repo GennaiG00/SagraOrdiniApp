@@ -1,0 +1,32 @@
+[
+    {
+        "items": [
+            {
+                "area": "Griglia",
+                "meat": {
+                },
+                "name": "Peni griglaiti"
+            },
+            {
+                "area": "Griglia",
+                "meat": {
+                },
+                "name": "Piero Angela"
+            },
+            {
+                "area": "Griglia",
+                "meat": {
+                },
+                "name": "Alberto Stasi"
+            },
+            {
+                "area": "Griglia",
+                "meat": {
+                },
+                "name": "Aldo Moro"
+            }
+        ],
+        "number": 1,
+        "state": "new"
+    }
+]
