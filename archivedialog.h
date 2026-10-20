@@ -15,6 +15,10 @@ public:
     QString getSelectedProject() const;
     static QString getBasePath(QWidget *parent = nullptr); // Metodo statico helper
 
+    // Sottocartella dell'account collegato: ogni account vede solo i propri archivi
+    static void setAccountFolder(const QString &folder);
+    static QString archivesRoot();   // getBasePath() + "/" + cartella account
+
 private slots:
     void createProject();
     void changeBaseFolder();

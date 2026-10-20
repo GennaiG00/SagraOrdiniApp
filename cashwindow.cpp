@@ -1,112 +1,1057 @@
 #include "cashwindow.h"
 #include "archivedialog.h"
-#include <QApplication>
+#include "crypto.h"
+#include "menueditordialog.h"
+#include "theme.h"
+#include "uiwidgets.h"
+
 #include <QAbstractItemView>
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QComboBox>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDoubleSpinBox>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QCheckBox>
+#include <QDoubleSpinBox>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
+#include <QNetworkInterface>
 #include <QPrintDialog>
 #include <QPrinter>
+#include <QPrinterInfo>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QSaveFile>
+#include <QScrollArea>
 #include <QSet>
+#include <QSettings>
+#include <QShortcut>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTableWidget>
 #include <QTextDocument>
-#include <QVBoxLayout>
-#include <QDir>
-#include <QDateTime>
-#include <QDesktopServices>
+#include <QToolButton>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <algorithm>
 
-CashWindow::CashWindow(bool isAdmin, QWidget *parent)
-    : QMainWindow(parent), m_isAdmin(isAdmin) {
+namespace {
 
-    setWindowTitle(QString("Sagra Ordini — Cassa [%1]").arg(m_isAdmin ? "ADMIN" : "OPERATORE"));
-    resize(950, 650);
+bool writeJson(const QString &path, const QJsonDocument &doc) {
+    // Scrittura sicura (file temporaneo + sostituzione) e cifrata con la chiave dell'account
+    return DataStore::write(path, doc.toJson(QJsonDocument::Indented));
+}
 
-    auto *central = new QWidget;
-    auto *mainVLayout = new QVBoxLayout(central);
-
-    // Barra Archivio in alto
-    auto *topRightLayout = new QHBoxLayout;
-    topRightLayout->addStretch();
-    archiveBtn = new QPushButton("Seleziona Archivio...");
-    archiveBtn->setCursor(Qt::PointingHandCursor);
-    archiveBtn->setStyleSheet("color: #1976D2; font-weight: bold; border: none; text-decoration: underline; font-size: 14px;");
-    connect(archiveBtn, &QPushButton::clicked, this, &CashWindow::openArchiveDialog);
-    topRightLayout->addWidget(archiveBtn);
-    mainVLayout->addLayout(topRightLayout);
-
-    auto *layout = new QHBoxLayout;
-    mainVLayout->addLayout(layout);
-
-    auto *productsWidget = new QWidget;
-    auto *productsLayout = new QVBoxLayout(productsWidget);
-
-    auto *menuBar = new QHBoxLayout;
-    menuBar->addWidget(new QLabel("<b>Area menu:</b>"));
-    menuArea = new QComboBox;
-    menuBar->addWidget(menuArea);
-
-    addDishBtn = new QPushButton("+ Aggiungi piatto");
-    addDishBtn->setVisible(m_isAdmin);
-    menuBar->addWidget(addDishBtn);
-    menuBar->addStretch();
-    productsLayout->addLayout(menuBar);
-
-    grid = new QGridLayout;
-    productsLayout->addLayout(grid);
-
-    auto *right = new QWidget;
-    auto *side = new QVBoxLayout(right);
-    side->addWidget(new QLabel("<h2>Ordine corrente</h2>"));
-
-    cartView = new QListWidget;
-    cartView->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    side->addWidget(cartView);
-
-    total = new QLabel;
-    total->setStyleSheet("font-size:22px; font-weight:bold;");
-    side->addWidget(total);
-
-    auto *removeBtn = new QPushButton("Rimuovi elementi selezionati");
-    connect(removeBtn, &QPushButton::clicked, this, &CashWindow::removeSelected);
-    side->addWidget(removeBtn);
-
-    auto *confirmBtn = new QPushButton("Conferma e stampa scontrino");
-    confirmBtn->setStyleSheet("font-size:17px;padding:14px;background:#a52a2a;color:white;");
-    connect(confirmBtn, &QPushButton::clicked, this, &CashWindow::confirm);
-    side->addWidget(confirmBtn);
-
-    closeCashBtn = new QPushButton("CHIUDI CASSA (Fine Giornata)");
-    closeCashBtn->setStyleSheet("font-size:15px; padding:10px; background:#4A148C; color:white; font-weight:bold; margin-top:15px;");
-    connect(closeCashBtn, &QPushButton::clicked, this, &CashWindow::closeCash);
-    side->addWidget(closeCashBtn);
-
-    layout->addWidget(productsWidget, 2);
-    layout->addWidget(right, 1);
-    setCentralWidget(central);
-
-    connect(menuArea, &QComboBox::currentTextChanged, this, [this] { rebuildProducts(); });
-    if (m_isAdmin) {
-        connect(addDishBtn, &QPushButton::clicked, this, &CashWindow::addProduct);
+// Impostazioni legate all'archivio, salvate nella cartella nascosta .data/impostazioni.json.
+// Se una voce non c'è ancora, si usa il vecchio valore salvato nelle preferenze del PC.
+class ArchiveSettings {
+public:
+    explicit ArchiveSettings(const QString &dataDir)
+        : m_path(dataDir.isEmpty() ? QString() : dataDir + "/impostazioni.json") {
+        if (!m_path.isEmpty()) m_obj = QJsonDocument::fromJson(DataStore::read(m_path)).object();
+    }
+    QVariant value(const QString &key, const QVariant &def = QVariant()) const {
+        if (m_obj.contains(key)) return m_obj.value(key).toVariant();
+        return QSettings(AppInfo::Org, AppInfo::App).value(key, def);
+    }
+    void setValue(const QString &key, const QVariant &v) { m_obj[key] = QJsonValue::fromVariant(v); }
+    void sync() {
+        if (!m_path.isEmpty()) writeJson(m_path, QJsonDocument(m_obj));
     }
 
-    connect(&server, &QTcpServer::newConnection, this, &CashWindow::newKitchen);
-    if (!server.listen(QHostAddress::Any, 45454)) {
-        QMessageBox::warning(this, "Rete", "Porta 45454 non disponibile.");
-    }
+private:
+    QString m_path;
+    QJsonObject m_obj;
+};
 
-    baseArchivePath = ArchiveDialog::getBasePath(this);
+QTableWidgetItem *makeItem(const QString &text) {
+    auto *item = new QTableWidgetItem(text);
+    item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+    return item;
+}
+
+void clearLayout(QLayout *layout) {
+    while (QLayoutItem *item = layout->takeAt(0)) {
+        if (QWidget *w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+}
+
+} // namespace
+
+// ===========================================================================
+// Costruzione
+// ===========================================================================
+CashWindow::CashWindow(const Session &session, QWidget *parent)
+    : QMainWindow(parent), m_isAdmin(true), m_session(session) {
+    setWindowTitle(QString("Sagra Ordini — Cassa · %1").arg(m_session.displayName));
+    resize(1280, 800);
+
+    buildUi();
+    startNetwork();
+
+    // Ogni account ha la sua cartella dentro la cartella archivi
+    const QString base = ArchiveDialog::getBasePath(this);
+    ArchiveDialog::setAccountFolder(m_session.folderName());
+    baseArchivePath = ArchiveDialog::archivesRoot();
+    migrateLegacyArchives(base);
     openArchiveDialog();
 }
 
+void CashWindow::buildUi() {
+    auto *central = new QWidget;
+    auto *root = new QVBoxLayout(central);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    root->addWidget(buildTopBar());
+
+    pages = new QStackedWidget;
+    pages->addWidget(buildCashPage());
+    pages->addWidget(buildOrdersPage());
+    root->addWidget(pages, 1);
+    setCentralWidget(central);
+
+    statusMsg = new QLabel;
+    statusBar()->addWidget(statusMsg, 1);
+    auto *ipLabel = new QLabel(QString("IP cassa: %1").arg(localAddresses().join("  ·  ")));
+    ipLabel->setToolTip("Indirizzo da inserire in cucina se non trova la cassa da sola");
+    statusBar()->addPermanentWidget(ipLabel);
+    statusBar()->setSizeGripEnabled(false);
+
+    statusTimer.setSingleShot(true);
+    connect(&statusTimer, &QTimer::timeout, this, [this] {
+        statusMsg->clear();
+        statusMsg->setProperty("important", false);
+        statusMsg->setProperty("warning", false);
+        Theme::repolish(statusMsg);
+    });
+
+    // Scorciatoie da tastiera
+    auto *confirmShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), this);
+    connect(confirmShortcut, &QShortcut::activated, this, &CashWindow::confirm);
+}
+
+QWidget *CashWindow::buildTopBar() {
+    auto *bar = new QFrame;
+    bar->setObjectName("TopBar");
+    auto *l = new QHBoxLayout(bar);
+    l->setContentsMargins(18, 10, 12, 10);
+    l->setSpacing(10);
+
+    auto *title = new QLabel("Sagra Ordini");
+    title->setObjectName("AppTitle");
+    l->addWidget(title);
+
+    auto *accountLabel = new QLabel(m_session.offline ? QString("%1  ·  offline").arg(m_session.displayName)
+                                                      : m_session.displayName);
+    accountLabel->setObjectName("TopPill");
+    accountLabel->setToolTip(m_session.offline
+                                 ? QString("%1\nAccesso senza internet: l'account verrà verificato al prossimo accesso online")
+                                       .arg(m_session.email)
+                                 : m_session.email);
+    l->addWidget(accountLabel);
+    archiveLabel = new QLabel("Nessun archivio");
+    archiveLabel->setObjectName("TopPill");
+    l->addWidget(archiveLabel);
+    l->addSpacing(18);
+
+    tabCassa = new QPushButton("Cassa");
+    tabOrdini = new QPushButton("Ordini");
+    auto *group = new QButtonGroup(this);
+    group->setExclusive(true);
+    int id = 0;
+    for (auto *b : {tabCassa, tabOrdini}) {
+        b->setProperty("variant", "seg");
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        group->addButton(b, id++);
+        l->addWidget(b);
+    }
+    tabCassa->setChecked(true);
+    connect(group, &QButtonGroup::idClicked, this, &CashWindow::showPage);
+
+    l->addStretch();
+
+    kitchenPill = new QLabel;
+    kitchenPill->setObjectName("StatusPill");
+    l->addWidget(kitchenPill);
+
+    auto *menuBtn = new QToolButton;
+    menuBtn->setObjectName("MenuButton");
+    menuBtn->setText("☰  Menu");
+    menuBtn->setPopupMode(QToolButton::InstantPopup);
+    menuBtn->setCursor(Qt::PointingHandCursor);
+    auto *m = new QMenu(menuBtn);
+    auto addItem = [this, m](const QString &text, void (CashWindow::*method)()) {
+        QAction *action = m->addAction(text);
+        connect(action, &QAction::triggered, this, [this, method] { (this->*method)(); });
+    };
+    auto *editAct = m->addAction(QString::fromUtf8("✎  Modifica menu (piatti e reparti)"));
+    connect(editAct, &QAction::triggered, this, [this] {
+        showPage(0);
+        tabCassa->setChecked(true);
+        setEditMode(true);
+    });
+    m->addSeparator();
+    addItem("Cambia archivio…", &CashWindow::openArchiveDialog);
+    addItem("Modifica menu in tabella (avanzato)…", &CashWindow::openMenuEditor);
+    addItem("Impostazioni stampa…", &CashWindow::openPrintSettings);
+    addItem("Collegamento cucine…", &CashWindow::showConnectionInfo);
+    // Aspetto: tema professionale o caldo
+    auto *looks = m->addMenu("Aspetto");
+    auto *proAct = looks->addAction("Professionale");
+    auto *warmAct = looks->addAction("Sagra (colori caldi)");
+    auto *looksGroup = new QActionGroup(looks);
+    for (auto *a : {proAct, warmAct}) {
+        a->setCheckable(true);
+        looksGroup->addAction(a);
+    }
+    (Theme::variant() == Theme::Variant::Warm ? warmAct : proAct)->setChecked(true);
+    connect(proAct, &QAction::triggered, this, [this] { changeTheme(true); });
+    connect(warmAct, &QAction::triggered, this, [this] { changeTheme(false); });
+    m->addSeparator();
+    addItem("Chiudi cassa (fine giornata)…", &CashWindow::closeCash);
+    m->addSeparator();
+    addItem("Esci (cambia utente)", &CashWindow::logout);
+    menuBtn->setMenu(m);
+    l->addWidget(menuBtn);
+
+    return bar;
+}
+
+QWidget *CashWindow::buildCashPage() {
+    auto *page = new QWidget;
+    auto *l = new QHBoxLayout(page);
+    l->setContentsMargins(18, 16, 18, 16);
+    l->setSpacing(18);
+
+    // ---- sinistra: categorie + piatti ----
+    auto *left = new QVBoxLayout;
+    left->setSpacing(14);
+
+    auto *areaRow = new QHBoxLayout;
+    areaRow->setSpacing(10);
+    auto *areaBar = new QWidget;
+    areaBarLayout = new QHBoxLayout(areaBar);
+    areaBarLayout->setContentsMargins(0, 0, 0, 0);
+    areaBarLayout->setSpacing(8);
+    areaGroup = new QButtonGroup(this);
+    areaGroup->setExclusive(true);
+    areaRow->addWidget(areaBar, 1);
+    left->addLayout(areaRow);
+
+    // Barra della modalità modifica
+    editBar = new QFrame;
+    editBar->setObjectName("Card");
+    auto *eb = new QHBoxLayout(editBar);
+    eb->setContentsMargins(14, 10, 10, 10);
+    eb->setSpacing(8);
+    editAreaLabel = new QLabel;
+    editAreaLabel->setWordWrap(true);
+    eb->addWidget(editAreaLabel, 1);
+    auto addEditButton = [this, eb](const QString &text, const QString &tip, auto slot, const char *variant = nullptr) {
+        auto *b = new QPushButton(text);
+        b->setToolTip(tip);
+        b->setCursor(Qt::PointingHandCursor);
+        if (variant) b->setProperty("variant", variant);
+        connect(b, &QPushButton::clicked, this, slot);
+        eb->addWidget(b);
+        return b;
+    };
+    addEditButton(QString::fromUtf8("◀"), "Sposta il reparto a sinistra", [this] { moveCurrentArea(-1); });
+    addEditButton(QString::fromUtf8("▶"), "Sposta il reparto a destra", [this] { moveCurrentArea(+1); });
+    addEditButton("Rinomina reparto", "Cambia il nome del reparto selezionato", [this] { renameCurrentArea(); });
+    addEditButton("Elimina reparto", "Elimina il reparto e tutti i suoi piatti", [this] { deleteCurrentArea(); }, "danger");
+    eb->addSpacing(10);
+    editBtn = addEditButton(QString::fromUtf8("✓  Fine modifica"), "Torna alla vendita", [this] { setEditMode(false); },
+                            "primary");
+    editBar->hide();
+    left->addWidget(editBar);
+
+    productsScroll = new QScrollArea;
+    productsScroll->setWidgetResizable(true);
+    productsScroll->setFrameShape(QFrame::NoFrame);
+    productsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    productsHost = new DropHost;
+    productsHost->setObjectName("ScrollHost");
+    productsHost->onDrop = [this](int from, const QPoint &pos) {
+        // rimandato: la tessera trascinata è ancora "viva" dentro il trascinamento
+        QTimer::singleShot(0, this, [this, from, pos] { dropTile(from, pos); });
+    };
+    grid = new QGridLayout(productsHost);
+    grid->setContentsMargins(0, 0, 8, 0);
+    grid->setSpacing(12);
+    grid->setAlignment(Qt::AlignTop);
+    productsScroll->setWidget(productsHost);
+    productsScroll->installEventFilter(this);
+    left->addWidget(productsScroll, 1);
+
+    l->addLayout(left, 1);
+
+    // ---- destra: ordine corrente ----
+    cartCard = new QFrame;
+    cartCard->setObjectName("Card");
+    cartCard->setFixedWidth(410);
+    auto *c = new QVBoxLayout(cartCard);
+    c->setContentsMargins(18, 18, 18, 18);
+    c->setSpacing(12);
+
+    auto *head = new QHBoxLayout;
+    cartTitle = new QLabel;
+    cartTitle->setProperty("role", "h1");
+    cartCount = new QLabel;
+    cartCount->setProperty("role", "muted");
+    head->addWidget(cartTitle);
+    head->addStretch();
+    head->addWidget(cartCount);
+    c->addLayout(head);
+
+    auto *cartScroll = new QScrollArea;
+    cartScroll->setWidgetResizable(true);
+    cartScroll->setFrameShape(QFrame::NoFrame);
+    cartScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *cartHost = new QWidget;
+    cartHost->setObjectName("ScrollHost");
+    cartLayout = new QVBoxLayout(cartHost);
+    cartLayout->setContentsMargins(0, 0, 4, 0);
+    cartLayout->setSpacing(6);
+    cartLayout->addStretch();
+    cartScroll->setWidget(cartHost);
+    c->addWidget(cartScroll, 1);
+
+    noteEdit = new QLineEdit;
+    noteEdit->setPlaceholderText("Nota o n° tavolo (facoltativo)");
+    noteEdit->setClearButtonEnabled(true);
+    connect(noteEdit, &QLineEdit::textChanged, this, [this] {
+        clearBtn->setEnabled(!cart.isEmpty() || !noteEdit->text().isEmpty());
+    });
+    c->addWidget(noteEdit);
+
+    auto *totalRow = new QHBoxLayout;
+    auto *totalCaption = new QLabel("Totale");
+    totalCaption->setProperty("role", "h2");
+    totalLabel = new QLabel;
+    totalLabel->setProperty("role", "total");
+    totalRow->addWidget(totalCaption);
+    totalRow->addStretch();
+    totalRow->addWidget(totalLabel);
+    c->addLayout(totalRow);
+
+    auto *btnRow = new QHBoxLayout;
+    btnRow->setSpacing(10);
+    clearBtn = new QPushButton("Svuota");
+    clearBtn->setProperty("variant", "ghost");
+    clearBtn->setMinimumHeight(64);
+    clearBtn->setCursor(Qt::PointingHandCursor);
+    confirmBtn = new QPushButton("Conferma ordine");
+    confirmBtn->setProperty("variant", "success");
+    confirmBtn->setMinimumHeight(64);
+    confirmBtn->setCursor(Qt::PointingHandCursor);
+    confirmBtn->setToolTip("Invia l'ordine in cucina e stampa lo scontrino (Ctrl+Invio)");
+    btnRow->addWidget(clearBtn);
+    btnRow->addWidget(confirmBtn, 1);
+    c->addLayout(btnRow);
+
+    connect(clearBtn, &QPushButton::clicked, this, &CashWindow::clearCart);
+    connect(confirmBtn, &QPushButton::clicked, this, &CashWindow::confirm);
+
+    l->addWidget(cartCard);
+    return page;
+}
+
+QWidget *CashWindow::buildOrdersPage() {
+    auto *page = new QWidget;
+    auto *l = new QVBoxLayout(page);
+    l->setContentsMargins(18, 16, 18, 16);
+    l->setSpacing(12);
+
+    auto *head = new QHBoxLayout;
+    head->setSpacing(8);
+    auto *title = new QLabel("Ordini");
+    title->setProperty("role", "h1");
+    head->addWidget(title);
+    head->addSpacing(14);
+
+    auto *filterActive = new QPushButton("In corso");
+    auto *filterAll = new QPushButton("Tutti");
+    auto *filters = new QButtonGroup(this);
+    int id = 0;
+    for (auto *b : {filterActive, filterAll}) {
+        b->setProperty("variant", "chip");
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        filters->addButton(b, id++);
+        head->addWidget(b);
+    }
+    filterActive->setChecked(true);
+    connect(filters, &QButtonGroup::idClicked, this, [this](int which) {
+        showAllOrders = (which == 1);
+        refreshOrdersTable();
+    });
+    head->addStretch();
+
+    reprintBtn = new QPushButton("Ristampa scontrino");
+    deliverBtn = new QPushButton("Segna consegnato");
+    deliverBtn->setProperty("variant", "primary");
+    cancelBtn = new QPushButton("Annulla ordine");
+    cancelBtn->setProperty("variant", "danger");
+    for (auto *b : {reprintBtn, cancelBtn, deliverBtn}) {
+        b->setCursor(Qt::PointingHandCursor);
+        b->setMinimumHeight(42);
+        head->addWidget(b);
+    }
+    connect(reprintBtn, &QPushButton::clicked, this, &CashWindow::reprintSelected);
+    connect(deliverBtn, &QPushButton::clicked, this, &CashWindow::toggleDelivered);
+    connect(cancelBtn, &QPushButton::clicked, this, &CashWindow::cancelSelected);
+    l->addLayout(head);
+
+    ordersTable = new QTableWidget(0, 7);
+    ordersTable->setHorizontalHeaderLabels({"N°", "Ora", "Nota / tavolo", "Piatti", "Totale", "Avanzamento cucina", "Stato"});
+    ordersTable->verticalHeader()->setVisible(false);
+    ordersTable->verticalHeader()->setDefaultSectionSize(54);
+    ordersTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    ordersTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    ordersTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    ordersTable->setAlternatingRowColors(true);
+    ordersTable->setShowGrid(false);
+    ordersTable->setWordWrap(true);
+    ordersTable->setFocusPolicy(Qt::NoFocus);
+    auto *h = ordersTable->horizontalHeader();
+    h->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    h->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    h->setSectionResizeMode(2, QHeaderView::Interactive);
+    h->setSectionResizeMode(3, QHeaderView::Stretch);
+    h->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    h->setSectionResizeMode(5, QHeaderView::Interactive);
+    h->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    ordersTable->setColumnWidth(2, 170);
+    ordersTable->setColumnWidth(5, 260);
+    h->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    connect(ordersTable, &QTableWidget::itemSelectionChanged, this, &CashWindow::updateOrderButtons);
+    l->addWidget(ordersTable, 1);
+
+    auto *hint = new QLabel("Lo stato si aggiorna da solo appena la cucina spunta i piatti. "
+                            "Quando un ordine è pronto compare un avviso in basso.");
+    hint->setProperty("role", "muted");
+    l->addWidget(hint);
+
+    return page;
+}
+
+void CashWindow::showPage(int index) {
+    pages->setCurrentIndex(index);
+    if (index == 1) refreshOrdersTable();
+}
+
+bool CashWindow::eventFilter(QObject *obj, QEvent *event) {
+    if (obj == productsScroll && event->type() == QEvent::Resize) {
+        if (columnsForWidth() != gridColumns)
+            QTimer::singleShot(0, this, [this] { rebuildProducts(); });
+    }
+    return QMainWindow::eventFilter(obj, event);
+}
+
+// ===========================================================================
+// Cassa: piatti e ordine corrente
+// ===========================================================================
+QStringList CashWindow::areasInMenuOrder() const {
+    QStringList areas;
+    for (const auto &p : menu)
+        if (!areas.contains(p.area)) areas << p.area;
+    return areas;
+}
+
+void CashWindow::rebuildAreaBar() {
+    for (auto *b : areaGroup->buttons()) areaGroup->removeButton(b);
+    clearLayout(areaBarLayout);
+
+    const QStringList areas = areasInMenuOrder();
+    if (!areas.contains(currentArea)) currentArea = areas.value(0);
+
+    for (const QString &area : areas) {
+        auto *b = new QPushButton(area);
+        b->setProperty("variant", "area");
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setMinimumHeight(48);
+        const QString color = Model::areaColor(area).name();
+        b->setStyleSheet(QString("QPushButton:checked { background: %1; border-color: %1; color: white; }"
+                                 "QPushButton { border-left: 6px solid %1; }").arg(color));
+        b->setChecked(area == currentArea);
+        connect(b, &QPushButton::clicked, this, [this, area] {
+            currentArea = area;
+            rebuildProducts();
+        });
+        areaGroup->addButton(b);
+        areaBarLayout->addWidget(b);
+    }
+    if (editMode) {
+        auto *add = new QPushButton("+  Nuovo reparto");
+        add->setProperty("variant", "ghost");
+        add->setMinimumHeight(48);
+        add->setCursor(Qt::PointingHandCursor);
+        add->setToolTip("Crea un reparto (es. Dolci) inserendo il suo primo piatto");
+        connect(add, &QPushButton::clicked, this, &CashWindow::newArea);
+        areaBarLayout->addWidget(add);
+    }
+    areaBarLayout->addStretch();
+    updateEditBar();
+}
+
+int CashWindow::columnsForWidth() const {
+    const int width = productsScroll ? productsScroll->width() - 20 : 800;
+    return qBound(2, width / 190, 6);
+}
+
+void CashWindow::rebuildProducts() {
+    tiles.clear();
+    clearLayout(grid);
+    for (int c = 0; c < 6; ++c) grid->setColumnStretch(c, 0);
+
+    gridColumns = columnsForWidth();
+
+    if (menu.isEmpty() && !editMode) {
+        // Archivio nuovo: invito chiaro a creare il menu
+        auto *box = new QWidget;
+        auto *v = new QVBoxLayout(box);
+        v->setContentsMargins(0, 60, 0, 0);
+        v->setSpacing(14);
+        auto *empty = new QLabel("Questo archivio non ha ancora un menu");
+        empty->setProperty("role", "emptyBig");
+        empty->setAlignment(Qt::AlignCenter);
+        auto *sub = new QLabel("Crea i reparti (Griglia, Cucina, Bar…) e inserisci per ognuno i piatti con il prezzo.");
+        sub->setProperty("role", "muted");
+        sub->setAlignment(Qt::AlignCenter);
+        auto *start = new QPushButton(QString::fromUtf8("✎  Crea il menu"));
+        start->setProperty("variant", "primary");
+        start->setMinimumHeight(48);
+        start->setMinimumWidth(220);
+        start->setCursor(Qt::PointingHandCursor);
+        connect(start, &QPushButton::clicked, this, [this] { setEditMode(true); });
+        v->addWidget(empty);
+        v->addWidget(sub);
+        v->addWidget(start, 0, Qt::AlignHCenter);
+        grid->addWidget(box, 0, 0, 1, gridColumns);
+        return;
+    }
+
+    int index = 0;
+    for (int i = 0; i < menu.size(); ++i) {
+        const Product &p = menu[i];
+        if (p.area != currentArea) continue;
+        auto *tile = new ProductTile(p);
+        if (editMode) {
+            tile->setEditMode(true, index);
+            connect(tile, &QAbstractButton::clicked, this, [this, i] { editProduct(i); });
+        } else {
+            connect(tile, &QAbstractButton::clicked, this, [this, p] { addToCart(p); });
+        }
+        grid->addWidget(tile, index / gridColumns, index % gridColumns);
+        tiles << tile;
+        ++index;
+    }
+    if (editMode) {
+        auto *add = new AddTile(currentArea.isEmpty() ? QString("Aggiungi piatto")
+                                                      : QString("Aggiungi in %1").arg(currentArea));
+        connect(add, &QAbstractButton::clicked, this, [this] { addProductInArea(currentArea); });
+        grid->addWidget(add, index / gridColumns, index % gridColumns);
+        ++index;
+    }
+    for (int c = 0; c < gridColumns; ++c) grid->setColumnStretch(c, 1);
+    updateTileCounts();
+}
+
+void CashWindow::updateTileCounts() {
+    for (auto *tile : tiles) {
+        int count = 0;
+        for (const auto &l : cart)
+            if (l.name == tile->product().name && l.area == tile->product().area) count += l.qty;
+        tile->setCount(count);
+    }
+}
+
+void CashWindow::addToCart(const Product &p) {
+    for (auto &l : cart) {
+        if (l.name == p.name && l.area == p.area && qFuzzyCompare(l.price + 1.0, p.price + 1.0)) {
+            ++l.qty;
+            updateCart();
+            return;
+        }
+    }
+    cart.append(Model::lineFromProduct(p));
+    updateCart();
+}
+
+void CashWindow::changeQty(int index, int delta) {
+    if (index < 0 || index >= cart.size()) return;
+    cart[index].qty += delta;
+    if (cart[index].qty <= 0) cart.removeAt(index);
+    updateCart();
+}
+
+void CashWindow::clearCart() {
+    cart.clear();
+    noteEdit->clear();
+    updateCart();
+}
+
+void CashWindow::updateCart() {
+    // Rimuove tutte le righe tranne lo "stretch" finale
+    while (cartLayout->count() > 1) {
+        QLayoutItem *item = cartLayout->takeAt(0);
+        if (QWidget *w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+
+    cartTitle->setText(QString("Ordine n° %1").arg(nextNumber));
+
+    if (cart.isEmpty()) {
+        auto *empty = new QLabel("Tocca un piatto a sinistra\nper aggiungerlo all'ordine");
+        empty->setProperty("role", "empty");
+        empty->setAlignment(Qt::AlignCenter);
+        empty->setMinimumHeight(180);
+        cartLayout->insertWidget(0, empty);
+    }
+
+    double sum = 0.0;
+    int items = 0;
+    for (int i = 0; i < cart.size(); ++i) {
+        const auto &line = cart[i];
+        sum += line.total();
+        items += line.qty;
+
+        auto *row = new QFrame;
+        row->setObjectName("CartRow");
+        auto *h = new QHBoxLayout(row);
+        h->setContentsMargins(10, 6, 10, 6);
+        h->setSpacing(8);
+
+        auto *dot = new QLabel;
+        dot->setFixedSize(10, 10);
+        dot->setStyleSheet(QString("background: %1; border-radius: 5px;").arg(Model::areaColor(line.area).name()));
+        auto *name = new QLabel(line.name);
+        name->setProperty("role", "cartName");
+        name->setWordWrap(true);
+        auto *minus = new QPushButton("−");
+        minus->setProperty("variant", "round");
+        minus->setCursor(Qt::PointingHandCursor);
+        auto *qty = new QLabel(QString::number(line.qty));
+        qty->setProperty("role", "qty");
+        qty->setAlignment(Qt::AlignCenter);
+        qty->setMinimumWidth(28);
+        auto *plus = new QPushButton("+");
+        plus->setProperty("variant", "round");
+        plus->setCursor(Qt::PointingHandCursor);
+        auto *price = new QLabel(Model::euro(line.total()));
+        price->setProperty("role", "linePrice");
+        price->setMinimumWidth(80);
+        price->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        h->addWidget(dot);
+        h->addWidget(name, 1);
+        h->addWidget(minus);
+        h->addWidget(qty);
+        h->addWidget(plus);
+        h->addWidget(price);
+
+        connect(minus, &QPushButton::clicked, this, [this, i] { changeQty(i, -1); });
+        connect(plus, &QPushButton::clicked, this, [this, i] { changeQty(i, +1); });
+
+        cartLayout->insertWidget(i, row);
+    }
+
+    cartCount->setText(items == 1 ? QString("1 articolo") : QString("%1 articoli").arg(items));
+    totalLabel->setText(Model::euro(sum));
+    confirmBtn->setEnabled(!cart.isEmpty());
+    clearBtn->setEnabled(!cart.isEmpty() || !noteEdit->text().isEmpty());
+    updateTileCounts();
+}
+
+void CashWindow::confirm() {
+    if (cart.isEmpty() || currentProject.isEmpty()) return;
+
+    Order o;
+    o.number = nextNumber++;
+    o.lines = cart;
+    o.note = noteEdit->text().trimmed();
+    o.created = QDateTime::currentDateTime();
+    orders.append(o);
+
+    // Prima salva e invia in cucina, poi stampa: la cucina riceve subito l'ordine
+    // anche se la finestra di stampa resta aperta.
+    saveOrders();
+    broadcast();
+
+    cart.clear();
+    noteEdit->clear();
+    updateCart();
+    refreshOrdersTable();
+
+    if (kitchens.isEmpty()) {
+        showMessage(QString("Ordine n° %1 salvato — ATTENZIONE: nessuno schermo cucina collegato, "
+                            "lo riceverà appena si collega.").arg(o.number), "warning");
+    } else {
+        showMessage(QString("✓  Ordine n° %1 inviato in cucina — %2").arg(o.number).arg(Model::euro(o.total())),
+                    "important");
+    }
+
+    printReceipt(o);
+}
+
+// ===========================================================================
+// Pagina ordini
+// ===========================================================================
+Order *CashWindow::findOrder(int number) {
+    for (auto &o : orders)
+        if (o.number == number) return &o;
+    return nullptr;
+}
+
+int CashWindow::selectedOrderNumber() const {
+    const auto rows = ordersTable->selectionModel()->selectedRows();
+    if (rows.isEmpty()) return -1;
+    const auto *item = ordersTable->item(rows.first().row(), 0);
+    return item ? item->data(Qt::UserRole).toInt() : -1;
+}
+
+void CashWindow::refreshOrdersTable() {
+    const int keep = selectedOrderNumber();
+
+    QList<const Order *> list;
+    int active = 0;
+    for (const auto &o : orders) {
+        if (o.isOpen()) ++active;
+        if (showAllOrders || o.isOpen()) list << &o;
+    }
+    std::sort(list.begin(), list.end(), [](const Order *a, const Order *b) { return a->number > b->number; });
+
+    tabOrdini->setText(active ? QString("Ordini  ·  %1").arg(active) : QString("Ordini"));
+
+    ordersTable->setRowCount(list.size());
+    int reselect = -1;
+    for (int row = 0; row < list.size(); ++row) {
+        const Order &o = *list[row];
+
+        auto *num = makeItem(QString::number(o.number));
+        num->setData(Qt::UserRole, o.number);
+        QFont big = num->font();
+        big.setPixelSize(19);
+        big.setBold(true);
+        num->setFont(big);
+        ordersTable->setItem(row, 0, num);
+
+        ordersTable->setItem(row, 1, makeItem(o.created.isValid() ? o.created.toString("HH:mm") : QString("—")));
+        ordersTable->setItem(row, 2, makeItem(o.note));
+        ordersTable->setItem(row, 3, makeItem(Model::lineSummary(o)));
+
+        auto *total = makeItem(Model::euro(o.total()));
+        total->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        ordersTable->setItem(row, 4, total);
+
+        QStringList progress;
+        for (const QString &area : o.areas()) {
+            int tot = 0, done = 0;
+            for (const auto &l : o.lines) {
+                if (l.area != area) continue;
+                tot += l.qty;
+                done += qMin(l.done, l.qty);
+            }
+            progress << (done >= tot ? QString("%1 ✓").arg(area) : QString("%1 %2/%3").arg(area).arg(done).arg(tot));
+        }
+        ordersTable->setItem(row, 5, makeItem(progress.join("   ")));
+
+        auto *status = makeItem(Model::statusText(o));
+        status->setForeground(Model::statusColor(o));
+        QFont bold = status->font();
+        bold.setBold(true);
+        status->setFont(bold);
+        ordersTable->setItem(row, 6, status);
+
+        if (!o.isOpen()) {
+            for (int c = 0; c < 6; ++c) {
+                auto *it = ordersTable->item(row, c);
+                it->setForeground(Theme::color("text3"));
+                if (o.state == "cancelled") {
+                    QFont f = it->font();
+                    f.setStrikeOut(true);
+                    it->setFont(f);
+                }
+            }
+        }
+        if (o.number == keep) reselect = row;
+    }
+
+    if (reselect >= 0) ordersTable->selectRow(reselect);
+    else ordersTable->clearSelection();
+    updateOrderButtons();
+}
+
+void CashWindow::updateOrderButtons() {
+    const Order *o = nullptr;
+    const int n = selectedOrderNumber();
+    for (const auto &order : orders)
+        if (order.number == n) o = &order;
+
+    reprintBtn->setEnabled(o != nullptr);
+    cancelBtn->setEnabled(o && o->isOpen());
+    deliverBtn->setEnabled(o != nullptr);
+    deliverBtn->setText(o && !o->isOpen() ? "Rimetti in corso" : "Segna consegnato");
+}
+
+void CashWindow::toggleDelivered() {
+    Order *o = findOrder(selectedOrderNumber());
+    if (!o) return;
+    o->state = o->isOpen() ? "delivered" : "open";
+    ordersChanged();
+}
+
+void CashWindow::cancelSelected() {
+    Order *o = findOrder(selectedOrderNumber());
+    if (!o || !o->isOpen()) return;
+    const auto answer = QMessageBox::question(
+        this, "Annulla ordine",
+        QString("Vuoi annullare l'ordine n° %1 (%2)?\n\n"
+                "Sparirà dagli schermi della cucina e non verrà conteggiato nella chiusura cassa.")
+            .arg(o->number).arg(Model::euro(o->total())),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) return;
+    o->state = "cancelled";
+    ordersChanged();
+    showMessage(QString("Ordine n° %1 annullato").arg(o->number), "warning");
+}
+
+void CashWindow::reprintSelected() {
+    const Order *o = findOrder(selectedOrderNumber());
+    if (!o) return;
+    ArchiveSettings s(getHiddenDataPath());
+    printReceipt(*o, s.value("print/mode", "dialog").toString() == "none");
+}
+
+void CashWindow::ordersChanged() {
+    saveOrders();
+    broadcast();
+    refreshOrdersTable();
+}
+
+// ===========================================================================
+// Stampa
+// ===========================================================================
+QString CashWindow::receiptHtml(const Order &o) const {
+    ArchiveSettings s(getHiddenDataPath());
+    const QString header = s.value("print/header", "Sagra").toString().toHtmlEscaped();
+    const QString footer = s.value("print/footer", "Grazie e buon appetito!").toString().toHtmlEscaped();
+
+    QString h = "<html><body style='font-family: Helvetica, Arial, sans-serif;'>";
+    h += QString("<p align='center' style='font-size:15pt;'><b>%1</b></p>").arg(header);
+    h += "<p align='center' style='font-size:10pt; margin-bottom:0;'>ORDINE N°</p>";
+    h += QString("<p align='center' style='font-size:44pt; margin-top:0;'><b>%1</b></p>").arg(o.number);
+    h += QString("<p align='center' style='font-size:9pt;'>%1</p>")
+             .arg((o.created.isValid() ? o.created : QDateTime::currentDateTime()).toString("dd/MM/yyyy  HH:mm"));
+    if (!o.note.isEmpty())
+        h += QString("<p align='center' style='font-size:12pt;'><b>%1</b></p>").arg(o.note.toHtmlEscaped());
+    h += "<hr><table width='100%' cellspacing='0' cellpadding='3' style='font-size:11pt;'>";
+    for (const auto &l : o.lines) {
+        h += QString("<tr><td width='14%'><b>%1×</b></td><td>%2</td><td align='right'>%3</td></tr>")
+                 .arg(l.qty).arg(l.name.toHtmlEscaped(), Model::euro(l.total()));
+    }
+    h += "</table><hr>";
+    h += QString("<table width='100%'><tr><td style='font-size:15pt;'><b>TOTALE</b></td>"
+                 "<td align='right' style='font-size:15pt;'><b>%1</b></td></tr></table>")
+             .arg(Model::euro(o.total()));
+    if (!footer.isEmpty()) h += QString("<p align='center' style='font-size:10pt;'>%1</p>").arg(footer);
+    h += "</body></html>";
+    return h;
+}
+
+void CashWindow::printReceipt(const Order &o, bool forceDialog) {
+    ArchiveSettings s(getHiddenDataPath());
+    const QString mode = s.value("print/mode", "dialog").toString();
+    if (mode == "none" && !forceDialog) return;
+
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setCopyCount(qMax(1, s.value("print/copies", 1).toInt()));
+
+    if (mode == "direct" && !forceDialog) {
+        const QString name = s.value("print/printer").toString();
+        if (!name.isEmpty()) printer.setPrinterName(name);
+        if (!printer.isValid()) {
+            showMessage("Stampante non trovata: controlla ☰ Menu → Impostazioni stampa", "warning");
+            return;
+        }
+    } else {
+        QPrintDialog dialog(&printer, this);
+        dialog.setWindowTitle(QString("Stampa scontrino — ordine n° %1").arg(o.number));
+        if (dialog.exec() != QDialog::Accepted) return;
+    }
+
+    QTextDocument doc;
+    doc.setHtml(receiptHtml(o));
+    doc.print(&printer);
+}
+
+void CashWindow::openPrintSettings() {
+    ArchiveSettings s(getHiddenDataPath());
+
+    QDialog d(this);
+    d.setWindowTitle("Impostazioni stampa");
+    d.setMinimumWidth(520);
+    auto *form = new QFormLayout(&d);
+    form->setContentsMargins(24, 24, 24, 24);
+    form->setSpacing(14);
+
+    auto *mode = new QComboBox;
+    mode->addItem("Non stampare lo scontrino", "none");
+    mode->addItem("Chiedi ogni volta (finestra di stampa)", "dialog");
+    mode->addItem("Stampa subito sulla stampante scelta", "direct");
+    mode->setCurrentIndex(qMax(0, mode->findData(s.value("print/mode", "dialog").toString())));
+
+    auto *printer = new QComboBox;
+    const QStringList names = QPrinterInfo::availablePrinterNames();
+    if (names.isEmpty()) {
+        printer->addItem("(nessuna stampante trovata)");
+    } else {
+        printer->addItems(names);
+        const QString current = s.value("print/printer", QPrinterInfo::defaultPrinterName()).toString();
+        printer->setCurrentIndex(qMax(0, printer->findText(current)));
+    }
+
+    auto *header = new QLineEdit(s.value("print/header", "Sagra").toString());
+    header->setPlaceholderText("es. Sagra della Bistecca 2026");
+    auto *footer = new QLineEdit(s.value("print/footer", "Grazie e buon appetito!").toString());
+    auto *copies = new QSpinBox;
+    copies->setRange(1, 3);
+    copies->setValue(s.value("print/copies", 1).toInt());
+
+    form->addRow("Scontrino:", mode);
+    form->addRow("Stampante:", printer);
+    form->addRow("Intestazione:", header);
+    form->addRow("Piè di pagina:", footer);
+    form->addRow("Copie:", copies);
+
+    auto updateEnabled = [=] { printer->setEnabled(mode->currentData().toString() == "direct" && !names.isEmpty()); };
+    connect(mode, &QComboBox::currentIndexChanged, &d, updateEnabled);
+    updateEnabled();
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    auto *test = buttons->addButton("Stampa di prova", QDialogButtonBox::ActionRole);
+    form->addRow(buttons);
+
+    auto store = [&] {
+        s.setValue("print/mode", mode->currentData().toString());
+        if (!names.isEmpty()) s.setValue("print/printer", printer->currentText());
+        s.setValue("print/header", header->text().trimmed());
+        s.setValue("print/footer", footer->text().trimmed());
+        s.setValue("print/copies", copies->value());
+        s.sync();
+    };
+    connect(test, &QPushButton::clicked, &d, [&] {
+        store();
+        Order demo;
+        demo.number = 99;
+        demo.created = QDateTime::currentDateTime();
+        demo.note = "Prova di stampa";
+        Product a{"Piatto di esempio", 7.5, "Cucina", {}};
+        Product b{"Bibita", 2.0, "Bar", {}};
+        demo.lines << Model::lineFromProduct(a, 2) << Model::lineFromProduct(b, 1);
+        printReceipt(demo, mode->currentData().toString() == "none");
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &d, [&] { store(); d.accept(); });
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    d.exec();
+}
+
+// ===========================================================================
+// Menu, messaggi, info
+// ===========================================================================
+void CashWindow::openMenuEditor() {
+    if (!ensureAdmin()) return;
+    MenuEditorDialog dlg(menu, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    menu = dlg.products();
+    menuChanged();
+    showMessage(QString("Menu salvato: %1 piatti").arg(menu.size()), "important");
+}
+
+void CashWindow::menuChanged() {
+    saveMenu();
+    rebuildAreaBar();
+    rebuildProducts();
+    broadcast();
+}
+
+void CashWindow::changeTheme(bool professional) {
+    Theme::setVariant(*qApp, professional ? Theme::Variant::Professional : Theme::Variant::Warm);
+    // Ridisegna le parti che usano colori impostati da codice
+    rebuildAreaBar();
+    rebuildProducts();
+    updateCart();
+    refreshOrdersTable();
+    updateKitchenPill();
+}
+
+void CashWindow::logout() {
+    QString text = "Vuoi uscire e tornare alla schermata di accesso?";
+    if (!cart.isEmpty()) text += "\n\nL'ordine in corso non ancora confermato andrà perso.";
+    text += "\n\nGli schermi della cucina resteranno scollegati finché non rientri come cassa.";
+    if (QMessageBox::question(this, "Esci", text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) !=
+        QMessageBox::Yes)
+        return;
+    emit logoutRequested();
+}
+
+void CashWindow::showMessage(const QString &text, const QString &kind) {
+    statusMsg->setText(text);
+    statusMsg->setProperty("important", kind == "important");
+    statusMsg->setProperty("warning", kind == "warning");
+    Theme::repolish(statusMsg);
+    statusTimer.start(kind == "warning" ? 12000 : 8000);
+}
+
+void CashWindow::showConnectionInfo() {
+    QStringList screens;
+    for (auto *s : kitchens) {
+        const QString station = s->property("station").toString();
+        screens << QString("•  %1  (%2)").arg(QHostAddress(s->peerAddress().toIPv4Address()).toString(),
+                                            station.isEmpty() ? "tutte le postazioni" : station);
+    }
+    QMessageBox::information(
+        this, "Collegamento cucine",
+        QString("Gli schermi della cucina trovano la cassa da soli se sono sulla stessa rete (Wi-Fi o cavo).\n\n"
+                "Se non ci riescono, in cucina premi ⚙ e inserisci uno di questi indirizzi:\n%1\n\n"
+                "Schermi collegati adesso: %2\n%3")
+            .arg(localAddresses().join("\n"))
+            .arg(kitchens.size())
+            .arg(screens.join("\n")));
+}
+
+// ===========================================================================
+// Archivio e salvataggi
+// ===========================================================================
 QString CashWindow::getProjectPath() const {
     if (currentProject.isEmpty()) return QString();
     return QString("%1/%2").arg(baseArchivePath, currentProject);
@@ -114,32 +1059,85 @@ QString CashWindow::getProjectPath() const {
 
 QString CashWindow::getHiddenDataPath() const {
     if (currentProject.isEmpty()) return QString();
-    QString hiddenPath = QString("%1/.data").arg(getProjectPath());
+    const QString hiddenPath = QString("%1/.data").arg(getProjectPath());
     QDir dir(hiddenPath);
-    if (!dir.exists()) {
-        dir.mkpath(".");
-    }
+    if (!dir.exists()) dir.mkpath(".");
     return hiddenPath;
 }
 
 void CashWindow::openArchiveDialog() {
     ArchiveDialog dlg(this);
-    if (dlg.exec() == QDialog::Accepted) {
-        baseArchivePath = ArchiveDialog::getBasePath(this);
+    if (dlg.exec() == QDialog::Accepted && !dlg.getSelectedProject().isEmpty()) {
+        baseArchivePath = ArchiveDialog::archivesRoot();
         setProject(dlg.getSelectedProject());
     } else if (currentProject.isEmpty()) {
-        openArchiveDialog();
+        // Senza archivio la cassa non può lavorare: chiudiamo l'app
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     }
 }
 
 void CashWindow::setProject(const QString &projectName) {
-    if (projectName.trimmed().isEmpty()) return;
+    const QString name = projectName.trimmed();
+    if (name.isEmpty()) return;
 
-    currentProject = projectName.trimmed();
-    archiveBtn->setText(QString("Archivio attivo: %1 (Cambia)").arg(currentProject));
+    const QString dataDir = QString("%1/%2/.data").arg(baseArchivePath, name);
+    QDir().mkpath(dataDir);
+    auto refuse = [this](const QString &why) {
+        QMessageBox::critical(this, "Archivio non accessibile", why);
+        if (currentProject.isEmpty()) QTimer::singleShot(0, this, &CashWindow::openArchiveDialog);
+    };
 
-    QDir().mkpath(getProjectPath());
-    getHiddenDataPath();
+    // Ogni archivio appartiene a un solo account
+    QString owner;
+    {
+        QFile f(dataDir + "/owner");
+        if (f.open(QIODevice::ReadOnly)) owner = QString::fromUtf8(f.readAll()).trimmed();
+    }
+    if (!owner.isEmpty() && owner != m_session.uid)
+        return refuse("Questo archivio appartiene a un altro account e non può essere aperto.");
+
+    // Se i dati sono cifrati con un'altra chiave non li apriamo (e soprattutto non li sovrascriviamo)
+    for (const char *f : {"menu.json", "orders.json", "session.txt", "impostazioni.json"}) {
+        DataStore::ReadStatus st;
+        DataStore::read(dataDir + "/" + f, &st);
+        if (st == DataStore::ReadStatus::Locked)
+            return refuse("I dati di questo archivio sono cifrati con una chiave diversa (per esempio dopo un "
+                          "\"ricomincia\" in seguito al cambio password) e non possono essere aperti.\n\n"
+                          "I PDF nella cartella Riepiloghi restano leggibili.");
+    }
+    if (owner.isEmpty()) {
+        QSaveFile f(dataDir + "/owner");
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(m_session.uid.toUtf8());
+            f.commit();
+        }
+    }
+
+    currentProject = name;
+    archiveLabel->setText(QString("Archivio: %1").arg(currentProject));
+
+    // Identificativo della giornata: resta uguale se la cassa viene riavviata,
+    // cambia solo con la chiusura cassa.
+    sessionId = QString::fromUtf8(DataStore::read(dataDir + "/session.txt")).trimmed();
+    if (sessionId.isEmpty()) newSession();
+    else DataStore::write(dataDir + "/session.txt", sessionId.toUtf8());   // cifra se era in chiaro
+
+    // Riordina gli archivi creati con la versione precedente:
+    // PDF in "Riepiloghi" (visibile), file tecnici in ".data/storico" (nascosto)
+    {
+        const QString reportDir = getProjectPath() + "/Riepiloghi";
+        const QString historyDir = getHiddenDataPath() + "/storico";
+        QDir project(getProjectPath());
+        for (const QString &f : project.entryList({"chiusura_*.pdf"}, QDir::Files)) {
+            QDir().mkpath(reportDir);
+            QFile::rename(project.filePath(f), reportDir + "/" + f);
+        }
+        QDir data(getHiddenDataPath());
+        for (const QString &f : data.entryList({"chiusura_*.json", "ordini_*.json"}, QDir::Files)) {
+            QDir().mkpath(historyDir);
+            QFile::rename(data.filePath(f), historyDir + "/" + f);
+        }
+    }
 
     menu.clear();
     orders.clear();
@@ -149,416 +1147,660 @@ void CashWindow::setProject(const QString &projectName) {
     loadMenu();
     loadOrders();
 
-    rebuildAreaFilter();
-    rebuildProducts();
-    updateCart();
-    broadcast();
-}
-
-void CashWindow::confirm() {
-    if (cart.isEmpty()) {
-        QMessageBox::information(this, "Ordine", "Il carrello è vuoto!");
-        return;
-    }
-
-    Order o;
-    o.number = nextNumber++;
-    o.products = cart;
-    orders.append(o);
-
-    QPrinter printer(QPrinter::HighResolution);
-    QPrintDialog dialog(&printer, this);
-    if (dialog.exec() == QDialog::Accepted) {
-        QString html = QString("<h1>Sagra - Ordine #%1</h1><hr><ul>").arg(o.number);
-        double amount = 0;
-        for (const auto &p : o.products) {
-            html += QString("<li>%1 — € %2 [%3]</li>").arg(p.name).arg(p.price, 0, 'f', 2).arg(p.area);
-            amount += p.price;
-        }
-        html += QString("</ul><hr><h3>Totale: € %1</h3>").arg(amount, 0, 'f', 2);
-        QTextDocument doc;
-        doc.setHtml(html);
-        doc.print(&printer);
-    }
-
-    saveOrders();
-
-    cart.clear();
-    updateCart();
-    broadcast();
-}
-
-void CashWindow::updateCart() {
-    cartView->clear();
-    double amount = 0;
-    for (const auto &p : cart) {
-        cartView->addItem(QString("%1 — € %2").arg(p.name).arg(p.price, 0, 'f', 2));
-        amount += p.price;
-    }
-    total->setText(QString("Totale: € %1").arg(amount, 0, 'f', 2));
-}
-
-void CashWindow::removeSelected() {
-    QList<int> rows;
-    for (const auto *item : cartView->selectedItems()) {
-        rows << cartView->row(item);
-    }
-    std::sort(rows.rbegin(), rows.rend());
-    for (int row : rows) {
-        cart.removeAt(row);
-    }
-    updateCart();
-}
-
-void CashWindow::rebuildAreaFilter() {
-    const QString selected = menuArea->currentText();
-    QSet<QString> areas;
-    for (const auto &p : menu) areas.insert(p.area);
-
-    menuArea->blockSignals(true);
-    menuArea->clear();
-    menuArea->addItems(areas.values());
-    menuArea->model()->sort(0);
-    const int index = menuArea->findText(selected);
-    menuArea->setCurrentIndex(index >= 0 ? index : 0);
-    menuArea->blockSignals(false);
-}
-
-void CashWindow::rebuildProducts() {
-    while (auto *item = grid->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
-    const QString area = menuArea->currentText();
-    int index = 0;
-    for (const auto &p : menu) {
-        if (p.area != area) continue;
-        auto *button = new QPushButton(QString("%1\n€ %2").arg(p.name).arg(p.price, 0, 'f', 2));
-        button->setMinimumSize(160, 90);
-        button->setStyleSheet("font-size:16px; font-weight:bold;");
-        connect(button, &QPushButton::clicked, this, [this, p] {
-            cart.append(p);
-            updateCart();
-        });
-        grid->addWidget(button, index / 3, index % 3);
-        ++index;
-    }
-}
-
-QMap<QString, int> CashWindow::parseMeat(const QString &input) {
-    QMap<QString, int> meat;
-    for (const QString &part : input.split(',', Qt::SkipEmptyParts)) {
-        const auto pair = part.split('=', Qt::SkipEmptyParts);
-        if (pair.size() == 2 && pair[1].trimmed().toInt() > 0) {
-            meat[pair[0].trimmed()] = pair[1].trimmed().toInt();
-        }
-    }
-    return meat;
-}
-
-void CashWindow::addProduct() {
-    QDialog dialog(this);
-    dialog.setWindowTitle("Aggiungi piatto al menu");
-    auto *form = new QFormLayout(&dialog);
-
-    QLineEdit name;
-    QDoubleSpinBox price;
-    price.setRange(0, 999);
-    price.setDecimals(2);
-    price.setSuffix(" €");
-
-    QComboBox area;
-    area.setEditable(true);
-    for (int i = 0; i < menuArea->count(); ++i) {
-        area.addItem(menuArea->itemText(i));
-    }
-
-    area.setCurrentText(menuArea->currentText());
-
-    QLineEdit meat;
-    meat.setPlaceholderText("es. Salsicce=1, Arrosticini=2");
-
-    form->addRow("Nome piatto:", &name);
-    form->addRow("Prezzo:", &price);
-    form->addRow("Area:", &area);
-    form->addRow("Carne (opzionale):", &meat);
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Save);
-    form->addRow(buttons);
-
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-    if (dialog.exec() != QDialog::Accepted || name.text().trimmed().isEmpty() || area.currentText().trimmed().isEmpty()) {
-        return;
-    }
-
-    QString selectedArea = area.currentText().trimmed();
-
-    menu.append({name.text().trimmed(), price.value(), selectedArea, parseMeat(meat.text())});
+    // Cifra subito anche i file scritti dalle versioni precedenti (in chiaro)
     saveMenu();
-    rebuildAreaFilter();
+    saveOrders();
+    {
+        ArchiveSettings settings(getHiddenDataPath());
+        settings.sync();
+        QDir history(getHiddenDataPath() + "/storico");
+        for (const QString &f : history.entryList({"*.json"}, QDir::Files)) {
+            const QString path = history.filePath(f);
+            QFile raw(path);
+            if (raw.open(QIODevice::ReadOnly) && !Crypto::isSealed(raw.read(64))) {
+                raw.close();
+                DataStore::write(path, DataStore::read(path));
+            }
+        }
+    }
 
-    menuArea->setCurrentText(selectedArea);
+    rebuildAreaBar();
     rebuildProducts();
+    updateCart();
+    refreshOrdersTable();
+    broadcast();
+}
+
+void CashWindow::newSession() {
+    sessionId = QString::number(QDateTime::currentMSecsSinceEpoch());
+    DataStore::write(QString("%1/session.txt").arg(getHiddenDataPath()), sessionId.toUtf8());
 }
 
 void CashWindow::loadMenu() {
-    QFile file(QString("%1/menu.json").arg(getHiddenDataPath()));
-    if (!file.open(QIODevice::ReadOnly)) return;
-
-    const auto saved = QJsonDocument::fromJson(file.readAll()).array();
-    QList<Product> loaded;
-    for (const auto &value : saved) {
-        const auto object = value.toObject();
-        QMap<QString, int> meat;
-        const auto savedMeat = object["meat"].toObject();
-        for (auto it = savedMeat.begin(); it != savedMeat.end(); ++it) {
-            meat[it.key()] = it.value().toInt();
-        }
-        loaded.append({object["name"].toString(), object["price"].toDouble(), object["area"].toString(), meat});
-    }
-    if (!loaded.isEmpty()) menu = loaded;
+    const auto saved = QJsonDocument::fromJson(DataStore::read(QString("%1/menu.json").arg(getHiddenDataPath()))).array();
+    for (const auto &value : saved) menu.append(Model::productFromJson(value.toObject()));
 }
 
 void CashWindow::saveMenu() {
     QJsonArray saved;
-    for (const auto &p : menu) {
-        QJsonObject meat;
-        for (auto it = p.meat.begin(); it != p.meat.end(); ++it) meat[it.key()] = it.value();
-        saved.append(QJsonObject{{"name", p.name}, {"price", p.price}, {"area", p.area}, {"meat", meat}});
-    }
-    QFile file(QString("%1/menu.json").arg(getHiddenDataPath()));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(saved).toJson());
-    }
-}
-
-QJsonObject CashWindow::jsonOrder(const Order &o) const {
-    QJsonArray items;
-    for (const auto &p : o.products) {
-        QJsonObject product{{"name", p.name}, {"area", p.area}};
-        QJsonObject meat;
-        for (auto it = p.meat.begin(); it != p.meat.end(); ++it) meat[it.key()] = it.value();
-        product["meat"] = meat;
-        items.append(product);
-    }
-    return {{"number", o.number}, {"state", o.state}, {"items", items}};
-}
-
-void CashWindow::broadcast() {
-    QJsonArray array;
-    for (const auto &o : orders) array.append(jsonOrder(o));
-    const QByteArray message = QJsonDocument(QJsonObject{{"type", "orders"}, {"orders", array}}).toJson(QJsonDocument::Compact) + '\n';
-    for (auto *socket : kitchens) socket->write(message);
-}
-
-void CashWindow::newKitchen() {
-    auto *socket = server.nextPendingConnection();
-    kitchens.append(socket);
-    connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
-        kitchens.removeAll(socket);
-        socket->deleteLater();
-    });
-    connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
-        while (socket->canReadLine()) {
-            const auto json = QJsonDocument::fromJson(socket->readLine()).object();
-            if (json["type"] == "state") {
-                const int n = json["number"].toInt();
-                for (auto &o : orders) if (o.number == n) o.state = json["state"].toString();
-                saveOrders();
-                broadcast();
-            }
-        }
-    });
-    broadcast();
+    for (const auto &p : menu) saved.append(Model::productToJson(p));
+    if (!writeJson(QString("%1/menu.json").arg(getHiddenDataPath()), QJsonDocument(saved)))
+        showMessage("Errore: impossibile salvare il menu nell'archivio!", "warning");
 }
 
 void CashWindow::loadOrders() {
-    QFile file(QString("%1/orders.json").arg(getHiddenDataPath()));
-    if (!file.open(QIODevice::ReadOnly)) return;
-
-    const auto saved = QJsonDocument::fromJson(file.readAll()).array();
+    const auto saved = QJsonDocument::fromJson(DataStore::read(QString("%1/orders.json").arg(getHiddenDataPath()))).array();
     for (const auto &val : saved) {
-        auto obj = val.toObject();
-        Order o;
-        o.number = obj["number"].toInt();
-        o.state = obj["state"].toString();
-        auto items = obj["items"].toArray();
-        for (const auto &itemVal : items) {
-            auto itemObj = itemVal.toObject();
-            Product p;
-            p.name = itemObj["name"].toString();
-            p.area = itemObj["area"].toString();
-            o.products.append(p);
+        Order o = Model::orderFromJson(val.toObject());
+        // I vecchi file non salvavano il prezzo: lo recuperiamo dal menu
+        for (auto &l : o.lines) {
+            if (l.price > 0) continue;
+            for (const auto &p : menu)
+                if (p.name == l.name) { l.price = p.price; break; }
         }
         orders.append(o);
-        if (o.number >= nextNumber) {
-            nextNumber = o.number + 1;
-        }
+        nextNumber = qMax(nextNumber, o.number + 1);
     }
 }
 
 void CashWindow::saveOrders() {
     QJsonArray saved;
-    for (const auto &o : orders) {
-        saved.append(jsonOrder(o));
-    }
-
-    QFile file(QString("%1/orders.json").arg(getHiddenDataPath()));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(saved).toJson());
-    }
+    for (const auto &o : orders) saved.append(Model::orderToJson(o));
+    if (!writeJson(QString("%1/orders.json").arg(getHiddenDataPath()), QJsonDocument(saved)))
+        showMessage("Errore: impossibile salvare gli ordini nell'archivio!", "warning");
 }
 
+// ===========================================================================
+// Chiusura cassa
+// ===========================================================================
 void CashWindow::closeCash() {
-    auto firstCheck = QMessageBox::question(
-        this,
-        "Chiusura Cassa",
-        "Sei sicuro di voler effettuare la CHIUSURA DI FINE GIORNATA?",
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No
-    );
+    if (currentProject.isEmpty()) return;
 
-    if (firstCheck != QMessageBox::Yes) return;
+    int waiting = 0;
+    for (const auto &o : orders)
+        if (o.isOpen() && !o.isAllDone()) ++waiting;
 
-    auto secondCheck = QMessageBox::warning(
-        this,
-        "CONFERMA DEFINITIVA",
-        "ATTENZIONE: L'operazione genererà i report PDF e JSON di riepilogo per l'archivio corrente.\n\nConfermi la chiusura definitiva?",
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No
-    );
+    QString question = "Vuoi fare la CHIUSURA DI FINE GIORNATA?\n\n"
+                       "Verrà creato il riepilogo (PDF e JSON), gli ordini di oggi verranno archiviati "
+                       "e la numerazione ripartirà da 1.";
+    if (waiting > 0)
+        question += QString("\n\nAttenzione: ci sono ancora %1 ordini non completati in cucina.").arg(waiting);
 
-    if (secondCheck != QMessageBox::Yes) return;
+    if (QMessageBox::question(this, "Chiusura cassa", question, QMessageBox::Yes | QMessageBox::No,
+                              QMessageBox::No) != QMessageBox::Yes)
+        return;
+    if (QMessageBox::warning(this, "Conferma definitiva", "Confermi la chiusura definitiva della giornata?",
+                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
 
-    QString projectDirStr = getProjectPath();
-    QDir projectDir(projectDirStr);
-    if (!projectDir.exists()) {
-        projectDir.mkpath(".");
-    }
+    QDir projectDir(getProjectPath());
+    if (!projectDir.exists()) projectDir.mkpath(".");
 
     double grandTotal = 0.0;
-    int totalOrders = orders.size();
+    int totalOrders = 0;
+    int cancelled = 0;
     QMap<QString, int> itemQuantities;
     QMap<QString, double> itemTotals;
-
     for (const auto &o : orders) {
-        for (const auto &p : o.products) {
-            itemQuantities[p.name]++;
-            itemTotals[p.name] += p.price;
-            grandTotal += p.price;
+        if (o.state == "cancelled") { ++cancelled; continue; }
+        ++totalOrders;
+        for (const auto &l : o.lines) {
+            itemQuantities[l.name] += l.qty;
+            itemTotals[l.name] += l.total();
+            grandTotal += l.total();
         }
     }
 
-    QString timestamp = QDateTime::currentDateTime().toString("yyyy-MM-dd_hh-mm-ss");
-    QString dateFormatted = QDateTime::currentDateTime().toString("dd/MM/yyyy hh:mm");
+    const QDateTime now = QDateTime::currentDateTime();
+    const QString timestamp = now.toString("yyyy-MM-dd_hh-mm-ss");
+    const QString dateFormatted = now.toString("dd/MM/yyyy hh:mm");
+    // PDF visibili in "Riepiloghi", dati tecnici nella cartella nascosta .data/storico
+    const QString reportDir = getProjectPath() + "/Riepiloghi";
+    const QString historyDir = getHiddenDataPath() + "/storico";
+    QDir().mkpath(reportDir);
+    QDir().mkpath(historyDir);
+    const QString jsonPath = QFileInfo(QString("%1/chiusura_%2.json").arg(historyDir, timestamp)).absoluteFilePath();
+    const QString pdfPath = QFileInfo(QString("%1/chiusura_%2.pdf").arg(reportDir, timestamp)).absoluteFilePath();
 
-    QString rawJsonPath = QString("%1/chiusura_%2.json").arg(getHiddenDataPath(), timestamp);
-    QString rawPdfPath  = QString("%1/chiusura_%2.pdf").arg(getProjectPath(), timestamp);
-
-    QString jsonAbsPath = QFileInfo(rawJsonPath).absoluteFilePath();
-    QString pdfAbsPath  = QFileInfo(rawPdfPath).absoluteFilePath();
-
+    // ---- JSON di riepilogo ----
     QJsonObject root;
     root["archivio"] = currentProject;
-    root["timestamp"] = QDateTime::currentDateTime().toString(Qt::ISODate);
+    root["timestamp"] = now.toString(Qt::ISODate);
     root["totale_ordini"] = totalOrders;
+    root["ordini_annullati"] = cancelled;
     root["incasso_totale"] = grandTotal;
-
     QJsonArray itemsArray;
-    for (auto it = itemQuantities.begin(); it != itemQuantities.end(); ++it) {
-        QJsonObject itemObj;
-        itemObj["nome"] = it.key();
-        itemObj["quantita_venduta"] = it.value();
-        itemObj["totale_incassato"] = itemTotals[it.key()];
-        itemsArray.append(itemObj);
+    for (auto it = itemQuantities.cbegin(); it != itemQuantities.cend(); ++it) {
+        itemsArray.append(QJsonObject{{"nome", it.key()},
+                                      {"quantita_venduta", it.value()},
+                                      {"totale_incassato", itemTotals[it.key()]}});
     }
     root["prodotti_venduti"] = itemsArray;
+    writeJson(jsonPath, QJsonDocument(root));
 
-    QFile jsonFile(jsonAbsPath);
-    if (jsonFile.open(QIODevice::WriteOnly)) {
-        jsonFile.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        jsonFile.close();
-    }
-
+    // ---- PDF ----
     QString html = QString(
         "<html><head><style>"
-        "body { font-family: Helvetica, Arial, sans-serif; margin: 20px; }"
-        "h1 { color: #1a237e; text-align: center; margin-bottom: 5px; }"
+        "body { font-family: Helvetica, Arial, sans-serif; }"
+        "h1 { color: #B23A2B; text-align: center; margin-bottom: 4px; }"
         "h3 { text-align: center; color: #555; margin-top: 0; }"
-        "table { width: 100%; border-collapse: collapse; margin-top: 20px; }"
-        "th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }"
-        "th { background-color: #f2f2f2; color: #333; }"
-        ".total-row { font-weight: bold; background-color: #e8f5e9; font-size: 16px; }"
-        ".summary-box { background: #f9f9f9; padding: 15px; border-radius: 5px; border: 1px solid #e0e0e0; margin-top: 20px; }"
+        "table { width: 100%; border-collapse: collapse; margin-top: 16px; }"
+        "th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }"
+        "th { background-color: #F3EDE5; color: #333; }"
+        ".total-row { font-weight: bold; background-color: #e8f5e9; }"
         "</style></head><body>"
-        "<h1>RAPPORTO CHIUSURA CASSA</h1>"
-        "<h3>Archivio: %1 | Data: %2</h3>"
-        "<div class='summary-box'>"
-        "<p><b>Totale Ordini Evasi:</b> %3</p>"
-        "<p><b>Incasso Totale Giornata:</b> <span style='color:green; font-size:18px;'><b>€ %4</b></span></p>"
-        "</div>"
-        "<h2>Dettaglio Prodotti Venduti</h2>"
-        "<table>"
-        "<tr><th>Prodotto</th><th>Qtà Venduta</th><th>Prezzo Singolo</th><th>Totale Incassato</th></tr>"
-    ).arg(currentProject, dateFormatted).arg(totalOrders).arg(grandTotal, 0, 'f', 2);
+        "<h1>CHIUSURA CASSA</h1>"
+        "<h3>Archivio: %1 &nbsp;|&nbsp; %2</h3>"
+        "<p><b>Ordini:</b> %3 &nbsp;&nbsp; <b>Annullati:</b> %4</p>"
+        "<p><b>Incasso totale:</b> <span style='color:#2E7D4F; font-size:18px;'><b>%5</b></span></p>"
+        "<h2>Prodotti venduti</h2>"
+        "<table><tr><th>Prodotto</th><th>Quantità</th><th>Prezzo medio</th><th>Totale</th></tr>")
+        .arg(currentProject.toHtmlEscaped(), dateFormatted)
+        .arg(totalOrders)
+        .arg(cancelled)
+        .arg(Model::euro(grandTotal));
 
-    for (auto it = itemQuantities.begin(); it != itemQuantities.end(); ++it) {
-        QString prodName = it.key();
-        int qta = it.value();
-        double totalItemPrice = itemTotals[prodName];
-        double unitPrice = totalItemPrice / qta;
-
-        html += QString(
-            "<tr>"
-            "<td>%1</td>"
-            "<td style='text-align:center;'><b>%2</b></td>"
-            "<td>€ %3</td>"
-            "<td>€ %4</td>"
-            "</tr>"
-        ).arg(prodName).arg(qta).arg(unitPrice, 0, 'f', 2).arg(totalItemPrice, 0, 'f', 2);
+    for (auto it = itemQuantities.cbegin(); it != itemQuantities.cend(); ++it) {
+        const double tot = itemTotals[it.key()];
+        html += QString("<tr><td>%1</td><td align='center'><b>%2</b></td><td>%3</td><td>%4</td></tr>")
+                    .arg(it.key().toHtmlEscaped())
+                    .arg(it.value())
+                    .arg(Model::euro(it.value() ? tot / it.value() : 0.0), Model::euro(tot));
     }
-
-    html += QString(
-        "<tr class='total-row'>"
-        "<td colspan='3'>TOTALE COMPLESSIVO INCASSATO</td>"
-        "<td>€ %1</td>"
-        "</tr>"
-        "</table>"
-        "</body></html>"
-    ).arg(grandTotal, 0, 'f', 2);
+    html += QString("<tr class='total-row'><td colspan='3'>TOTALE INCASSATO</td><td>%1</td></tr></table></body></html>")
+                .arg(Model::euro(grandTotal));
 
     QPrinter printer(QPrinter::HighResolution);
     printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setOutputFileName(pdfAbsPath);
+    printer.setOutputFileName(pdfPath);
     printer.setPageSize(QPageSize(QPageSize::A4));
-
     QTextDocument doc;
     doc.setHtml(html);
     doc.print(&printer);
 
-    if (QFile::exists(pdfAbsPath)) {
-        auto msgBox = QMessageBox::information(
-            this,
-            "Chiusura Effettuata",
-            QString("Chiusura completata con successo!\n\n"
-                    "• Incasso Totale: € %1\n"
-                    "• Ordini Evasi: %2\n\n"
-                    "I report (PDF e JSON) sono stati salvati in:\n%3\n\n"
-                    "Vuoi aprire la cartella del report?")
-                .arg(grandTotal, 0, 'f', 2)
-                .arg(totalOrders)
-                .arg(pdfAbsPath),
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::Yes
-        );
+    // ---- archivia gli ordini della giornata e riparte da zero ----
+    QJsonArray dayOrders;
+    for (const auto &o : orders) dayOrders.append(Model::orderToJson(o));
+    writeJson(QString("%1/ordini_%2.json").arg(historyDir, timestamp), QJsonDocument(dayOrders));
+    orders.clear();
+    nextNumber = 1;
+    newSession();
+    saveOrders();
+    broadcast();
+    refreshOrdersTable();
+    updateCart();
 
-        if (msgBox == QMessageBox::Yes) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(projectDir.absolutePath()));
-        }
+    if (QFile::exists(pdfPath)) {
+        const auto open = QMessageBox::information(
+            this, "Chiusura effettuata",
+            QString("Chiusura completata.\n\n•  Incasso: %1\n•  Ordini: %2 (annullati: %3)\n\n"
+                    "Il riepilogo PDF è in:\n%4\n\nVuoi aprire la cartella?")
+                .arg(Model::euro(grandTotal))
+                .arg(totalOrders)
+                .arg(cancelled)
+                .arg(pdfPath),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (open == QMessageBox::Yes) QDesktopServices::openUrl(QUrl::fromLocalFile(reportDir));
     } else {
-        QMessageBox::critical(this, "Errore Salvataggio",
-            QString("Non è stato possibile salvare il file PDF in:\n%1\nVerifica i permessi della cartella.").arg(pdfAbsPath));
+        QMessageBox::critical(this, "Errore salvataggio",
+                              QString("Non è stato possibile salvare il PDF in:\n%1\nVerifica i permessi della cartella.")
+                                  .arg(pdfPath));
     }
+}
+
+// ===========================================================================
+// Rete
+// ===========================================================================
+void CashWindow::startNetwork() {
+    connect(&server, &QTcpServer::newConnection, this, &CashWindow::newKitchen);
+    if (!server.listen(QHostAddress::Any, Net::TcpPort)) {
+        QMessageBox::warning(this, "Rete",
+                             QString("La porta %1 è occupata: forse la cassa è già aperta?\n"
+                                     "Gli schermi cucina non potranno collegarsi.").arg(Net::TcpPort));
+    }
+    connect(&heartbeat, &QTimer::timeout, this, &CashWindow::sendHeartbeat);
+    heartbeat.start(Net::PingIntervalMs);
+    updateKitchenPill();
+}
+
+void CashWindow::newKitchen() {
+    while (server.hasPendingConnections()) {
+        QTcpSocket *socket = server.nextPendingConnection();
+        socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+        socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setProperty("lastRx", QDateTime::currentMSecsSinceEpoch());
+        kitchens.append(socket);
+
+        connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+            kitchens.removeAll(socket);
+            socket->deleteLater();
+            updateKitchenPill();
+        });
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+            socket->setProperty("lastRx", QDateTime::currentMSecsSinceEpoch());
+            while (socket->canReadLine()) {
+                const auto doc = QJsonDocument::fromJson(socket->readLine());
+                if (doc.isObject()) handleKitchenMessage(socket, doc.object());
+            }
+        });
+
+        socket->write(snapshotMessage());
+    }
+    updateKitchenPill();
+}
+
+void CashWindow::handleKitchenMessage(QTcpSocket *socket, const QJsonObject &message) {
+    const QString type = message["type"].toString();
+    if (type == "ping") return;
+    if (type == "hello") {
+        socket->setProperty("station", message["station"].toString());
+        socket->setProperty("host", message["host"].toString());
+        updateKitchenPill();
+        return;
+    }
+
+    // Il menu si modifica solo dalla cassa: eventuali richieste "addProduct" vengono ignorate.
+    // Dalla cucina: piatto esaurito / di nuovo disponibile
+    if (type == "setAvailable") {
+        const QString name = message["name"].toString();
+        const QString area = message["area"].toString();
+        const bool available = message["available"].toBool(true);
+        for (auto &p : menu) {
+            if (p.name != name || p.area != area) continue;
+            if (p.available == available) return;
+            p.available = available;
+            menuChanged();
+            showMessage(available ? QString("\"%1\" è di nuovo disponibile").arg(name)
+                                  : QString("La cucina segnala: \"%1\" ESAURITO").arg(name),
+                        available ? "important" : "warning");
+            return;
+        }
+        return;
+    }
+
+    // Spunte fatte offline su una giornata ormai chiusa: le ignoriamo
+    if (message.contains("session") && message["session"].toString() != sessionId) return;
+
+    Order *o = findOrder(message["number"].toInt());
+    if (!o) return;
+    const bool wasReady = o->isAllDone();
+    if (!Model::applyKitchenOp(orders, message)) return;
+
+    if (!wasReady && o->isAllDone() && o->isOpen()) {
+        showMessage(QString("Ordine n° %1 PRONTO").arg(o->number), "important");
+        QApplication::beep();
+    }
+    ordersChanged();
+}
+
+QByteArray CashWindow::snapshotMessage() const {
+    // Inviamo tutti gli ordini ancora da preparare + gli ultimi 150 conclusi
+    // (per la scheda "Completati" in cucina): il messaggio resta leggero anche a fine serata.
+    QJsonArray arr;
+    QList<const Order *> rest;
+    for (const auto &o : orders) {
+        if (o.isOpen() && !o.isAllDone()) arr.append(Model::orderToJson(o));
+        else rest << &o;
+    }
+    for (int i = qMax(0, int(rest.size()) - 150); i < rest.size(); ++i) arr.append(Model::orderToJson(*rest[i]));
+
+    // Anche il menu: la cucina lo usa per i reparti e per aggiungere piatti
+    QJsonArray menuJson;
+    for (const auto &p : menu) menuJson.append(Model::productToJson(p));
+
+    const QJsonObject message{{"type", "orders"},
+                              {"project", currentProject},
+                              {"session", sessionId},
+                              {"serverTime", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)},
+                              {"menu", menuJson},
+                              {"orders", arr}};
+    return QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+}
+
+void CashWindow::broadcast() {
+    const QByteArray message = snapshotMessage();
+    for (auto *socket : kitchens) socket->write(message);
+}
+
+void CashWindow::sendHeartbeat() {
+    const QByteArray ping("{\"type\":\"ping\"}\n");
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto current = kitchens;  // copia: abort() può modificare la lista
+    for (auto *socket : current) {
+        if (now - socket->property("lastRx").toLongLong() > 12000) {
+            socket->abort();   // schermo spento o rete caduta: lo togliamo dalla lista
+            continue;
+        }
+        socket->write(ping);
+    }
+
+    // Annuncio UDP: permette alla cucina di trovare la cassa senza scrivere l'IP
+    const QByteArray announce = QJsonDocument(QJsonObject{{"app", "SagraOrdini"},
+                                                          {"port", int(Net::TcpPort)},
+                                                          {"project", currentProject}})
+                                    .toJson(QJsonDocument::Compact);
+    QSet<QString> sent;
+    auto sendTo = [&](const QHostAddress &address) {
+        if (address.isNull() || sent.contains(address.toString())) return;
+        sent.insert(address.toString());
+        beacon.writeDatagram(announce, address, Net::DiscoveryPort);
+    };
+    sendTo(QHostAddress(QHostAddress::LocalHost));
+    sendTo(QHostAddress(QHostAddress::Broadcast));
+    for (const auto &iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning) ||
+            !(flags & QNetworkInterface::CanBroadcast) || (flags & QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto &entry : iface.addressEntries())
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) sendTo(entry.broadcast());
+    }
+}
+
+void CashWindow::updateKitchenPill() {
+    const int n = int(kitchens.size());
+    QStringList who;
+    for (auto *s : kitchens) {
+        const QString station = s->property("station").toString();
+        who << QString("%1 — %2").arg(QHostAddress(s->peerAddress().toIPv4Address()).toString(),
+                                     station.isEmpty() ? "tutte le postazioni" : station);
+    }
+    kitchenPill->setText(n == 0 ? QString("●  Nessuna cucina collegata")
+                                : n == 1 ? QString("●  1 schermo cucina")
+                                         : QString("●  %1 schermi cucina").arg(n));
+    kitchenPill->setToolTip(n == 0 ? QString("Avvia l'app in modalità cucina sugli altri PC della stessa rete")
+                                   : who.join("\n"));
+    kitchenPill->setProperty("state", n == 0 ? "bad" : "ok");
+    Theme::repolish(kitchenPill);
+}
+
+QStringList CashWindow::localAddresses() const {
+    QStringList list;
+    for (const auto &address : QNetworkInterface::allAddresses())
+        if (address.protocol() == QAbstractSocket::IPv4Protocol && !address.isLoopback())
+            list << address.toString();
+    if (list.isEmpty()) list << "127.0.0.1";
+    return list;
+}
+
+// ===========================================================================
+// Modalità modifica del menu (direttamente sulla pagina della cassa)
+// ===========================================================================
+bool CashWindow::ensureAdmin() {
+    // Chi ha fatto l'accesso con l'account della sagra può modificare il menu
+    return m_isAdmin;
+}
+
+void CashWindow::setEditMode(bool on) {
+    if (on && !ensureAdmin()) return;
+    editMode = on;
+    editBar->setVisible(on);
+    cartCard->setEnabled(!on);   // durante la modifica non si vende
+    tabOrdini->setEnabled(!on);
+    rebuildAreaBar();
+    rebuildProducts();
+    if (on && menu.isEmpty()) QTimer::singleShot(0, this, [this] { newArea(); });
+}
+
+void CashWindow::updateEditBar() {
+    if (!editAreaLabel) return;
+    if (currentArea.isEmpty()) {
+        editAreaLabel->setText("<b>Modalità modifica</b> — crea il primo reparto con «+ Nuovo reparto».");
+    } else {
+        editAreaLabel->setText(QString("<b>Modalità modifica</b> — reparto <b>%1</b>: tocca un piatto per cambiarlo, "
+                                       "trascinalo per spostarlo, usa «+ Aggiungi» per inserirne uno nuovo.")
+                                   .arg(currentArea.toHtmlEscaped()));
+    }
+}
+
+bool CashWindow::productDialog(Product &p, bool isNew, bool *removeRequested) {
+    if (removeRequested) *removeRequested = false;
+
+    QDialog d(this);
+    d.setWindowTitle(isNew ? "Nuovo piatto" : "Modifica piatto");
+    d.setMinimumWidth(460);
+    auto *v = new QVBoxLayout(&d);
+    v->setContentsMargins(24, 22, 24, 22);
+    v->setSpacing(10);
+    auto *title = new QLabel(isNew ? "Nuovo piatto" : "Modifica piatto");
+    title->setProperty("role", "h1");
+    v->addWidget(title);
+
+    auto *form = new QFormLayout;
+    form->setSpacing(12);
+    auto *area = new QComboBox;
+    area->setEditable(true);
+    QStringList areas = areasInMenuOrder();
+    for (const QString &def : {QString("Griglia"), QString("Cucina"), QString("Bar")})
+        if (!areas.contains(def, Qt::CaseInsensitive)) areas << def;
+    area->addItems(areas);
+    area->setCurrentText(p.area);
+    area->lineEdit()->setPlaceholderText("es. Griglia, Bar, Dolci…");
+    auto *name = new QLineEdit(p.name);
+    name->setPlaceholderText("es. Bistecca, Birra media…");
+    auto *price = new QDoubleSpinBox;
+    price->setRange(0, 999.99);
+    price->setDecimals(2);
+    price->setSuffix(" €");
+    price->setSingleStep(0.5);
+    price->setValue(p.price);
+    auto *meat = new QLineEdit(Model::meatToText(p.meat));
+    meat->setPlaceholderText("facoltativo, es. Salsicce=2");
+    auto *available = new QCheckBox("Disponibile (togli la spunta se è esaurito)");
+    available->setChecked(p.available);
+    form->addRow("Reparto:", area);
+    form->addRow("Nome:", name);
+    form->addRow("Prezzo:", price);
+    form->addRow("Carne:", meat);
+    form->addRow("", available);
+    v->addLayout(form);
+
+    auto *error = new QLabel;
+    error->setObjectName("ErrorText");
+    error->hide();
+    v->addWidget(error);
+
+    auto *buttons = new QHBoxLayout;
+    if (!isNew) {
+        auto *del = new QPushButton("Elimina piatto");
+        del->setProperty("variant", "danger");
+        del->setAutoDefault(false);
+        connect(del, &QPushButton::clicked, &d, [&] {
+            if (QMessageBox::question(&d, "Elimina", QString("Eliminare \"%1\" dal menu?").arg(p.name),
+                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
+                if (removeRequested) *removeRequested = true;
+                d.accept();
+            }
+        });
+        buttons->addWidget(del);
+    }
+    buttons->addStretch();
+    auto *cancel = new QPushButton("Annulla");
+    cancel->setProperty("variant", "ghost");
+    cancel->setAutoDefault(false);
+    auto *save = new QPushButton(isNew ? "Aggiungi" : "Salva");
+    save->setProperty("variant", "primary");
+    save->setDefault(true);
+    buttons->addWidget(cancel);
+    buttons->addWidget(save);
+    v->addLayout(buttons);
+    connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
+    connect(save, &QPushButton::clicked, &d, [&] {
+        const QString a = area->currentText().trimmed();
+        const QString n = name->text().trimmed();
+        if (a.isEmpty() || n.isEmpty()) {
+            error->setText(a.isEmpty() ? "Scegli o scrivi il reparto." : "Scrivi il nome del piatto.");
+            error->show();
+            return;
+        }
+        for (const auto &m : menu) {
+            if (m.area == a && m.name.compare(n, Qt::CaseInsensitive) == 0 &&
+                (isNew || m.name != p.name || m.area != p.area)) {
+                error->setText(QString("\"%1\" esiste già nel reparto %2.").arg(n, a));
+                error->show();
+                return;
+            }
+        }
+        d.accept();
+    });
+
+    (p.area.isEmpty() ? static_cast<QWidget *>(area) : static_cast<QWidget *>(name))->setFocus();
+    if (d.exec() != QDialog::Accepted) return false;
+    if (removeRequested && *removeRequested) return true;
+
+    p.area = area->currentText().trimmed();
+    p.name = name->text().trimmed();
+    p.price = price->value();
+    p.meat = Model::meatFromText(meat->text());
+    p.available = available->isChecked();
+    return true;
+}
+
+void CashWindow::addProductInArea(const QString &area) {
+    Product p;
+    p.area = area;
+    if (!productDialog(p, true, nullptr)) return;
+    // Il nuovo piatto va in fondo al suo reparto (o in fondo al menu se il reparto è nuovo)
+    int insertAt = int(menu.size());
+    for (int i = 0; i < menu.size(); ++i)
+        if (menu[i].area == p.area) insertAt = i + 1;
+    menu.insert(insertAt, p);
+    currentArea = p.area;
+    menuChanged();
+}
+
+void CashWindow::editProduct(int menuIndex) {
+    if (menuIndex < 0 || menuIndex >= menu.size()) return;
+    Product p = menu[menuIndex];
+    const QString oldArea = p.area;
+    bool remove = false;
+    if (!productDialog(p, false, &remove)) return;
+    if (remove) {
+        menu.removeAt(menuIndex);
+    } else if (p.area != oldArea) {
+        // cambiato reparto: lo spostiamo in fondo al nuovo reparto
+        menu.removeAt(menuIndex);
+        int insertAt = int(menu.size());
+        for (int i = 0; i < menu.size(); ++i)
+            if (menu[i].area == p.area) insertAt = i + 1;
+        menu.insert(insertAt, p);
+        currentArea = p.area;
+    } else {
+        menu[menuIndex] = p;
+    }
+    menuChanged();
+}
+
+void CashWindow::dropTile(int from, const QPoint &pos) {
+    // posizioni nel menu dei piatti del reparto visibile
+    QList<int> positions;
+    for (int i = 0; i < menu.size(); ++i)
+        if (menu[i].area == currentArea) positions << i;
+    if (from < 0 || from >= positions.size()) return;
+
+    // dove è stata rilasciata la tessera?
+    int to = int(positions.size());
+    for (auto *tile : tiles) {
+        const QRect g = tile->geometry();
+        if (g.contains(pos)) {
+            to = tile->areaIndex() + (pos.x() > g.center().x() ? 1 : 0);
+            break;
+        }
+    }
+    if (to > from) --to;   // l'elemento tolto sposta in su quelli dopo
+    to = qBound(0, to, int(positions.size()) - 1);
+    if (to == from) return;
+
+    QList<Product> items;
+    for (int i : positions) items << menu[i];
+    items.move(from, to);
+    for (int k = 0; k < positions.size(); ++k) menu[positions[k]] = items[k];
+    menuChanged();
+}
+
+void CashWindow::newArea() {
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "Nuovo reparto",
+                                               "Nome del reparto (es. Griglia, Bar, Dolci).\n"
+                                               "Subito dopo inserisci il suo primo piatto:",
+                                               QLineEdit::Normal, QString(), &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    addProductInArea(name);
+}
+
+void CashWindow::moveCurrentArea(int delta) {
+    QStringList areas = areasInMenuOrder();
+    const int i = int(areas.indexOf(currentArea));
+    const int j = i + delta;
+    if (i < 0 || j < 0 || j >= areas.size()) return;
+    areas.swapItemsAt(i, j);
+    QList<Product> reordered;
+    for (const QString &a : areas)
+        for (const auto &p : menu)
+            if (p.area == a) reordered << p;
+    menu = reordered;
+    menuChanged();
+}
+
+void CashWindow::renameCurrentArea() {
+    if (currentArea.isEmpty()) return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "Rinomina reparto", "Nuovo nome del reparto:",
+                                               QLineEdit::Normal, currentArea, &ok).trimmed();
+    if (!ok || name.isEmpty() || name == currentArea) return;
+    for (auto &p : menu)
+        if (p.area == currentArea) p.area = name;
+    currentArea = name;
+    menuChanged();
+}
+
+void CashWindow::deleteCurrentArea() {
+    if (currentArea.isEmpty()) return;
+    int count = 0;
+    for (const auto &p : menu)
+        if (p.area == currentArea) ++count;
+    if (QMessageBox::warning(this, "Elimina reparto",
+                             QString("Eliminare il reparto \"%1\" e i suoi %2 piatti dal menu?\n\n"
+                                     "Gli ordini già fatti non vengono toccati.").arg(currentArea).arg(count),
+                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    QList<Product> kept;
+    for (const auto &p : menu)
+        if (p.area != currentArea) kept << p;
+    menu = kept;
+    currentArea.clear();
+    menuChanged();
+}
+
+// ===========================================================================
+// Archivi creati prima degli account: si spostano nella cartella dell'account
+// ===========================================================================
+void CashWindow::migrateLegacyArchives(const QString &base) {
+    QDir root(base);
+    QStringList legacy;
+    for (const QString &d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!QDir(root.filePath(d) + "/.data").exists()) continue;   // non è un archivio
+        QFile owner(root.filePath(d) + "/.data/owner");
+        if (owner.exists()) continue;                                  // già di qualcuno
+        legacy << d;
+    }
+    if (legacy.isEmpty()) return;
+
+    if (QMessageBox::question(this, "Archivi esistenti",
+                              QString("Ho trovato %1 archivi creati prima degli account:\n\n%2\n\n"
+                                      "Vuoi spostarli nel tuo account? Da quel momento i loro dati saranno "
+                                      "cifrati e visibili solo a te.")
+                                  .arg(legacy.size())
+                                  .arg(legacy.join(", ")),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes)
+        return;
+
+    QStringList failed;
+    for (const QString &d : legacy) {
+        const QString target = baseArchivePath + "/" + d;
+        if (QDir(target).exists() || !QDir().rename(root.filePath(d), target)) failed << d;
+    }
+    if (!failed.isEmpty())
+        QMessageBox::warning(this, "Archivi esistenti",
+                             QString("Non è stato possibile spostare: %1").arg(failed.join(", ")));
 }

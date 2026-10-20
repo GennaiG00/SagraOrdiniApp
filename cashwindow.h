@@ -1,66 +1,178 @@
 #ifndef CASHWINDOW_H
 #define CASHWINDOW_H
 
+#include <QJsonObject>
+#include <QList>
 #include <QMainWindow>
-#include <QListWidget>
-#include <QLabel>
-#include <QComboBox>
-#include <QPushButton>
-#include <QGridLayout>
+#include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
-#include <QJsonObject>
-#include <QString>
+#include <QTimer>
+#include <QUdpSocket>
+#include "account.h"
 #include "product.h"
+
+class QAction;
+class QButtonGroup;
+class QGridLayout;
+class QHBoxLayout;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QScrollArea;
+class QStackedWidget;
+class QTableWidget;
+class QVBoxLayout;
+class ProductTile;
+class DropHost;
+class QFrame;
 
 class CashWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit CashWindow(bool isAdmin, QWidget *parent = nullptr);
+    explicit CashWindow(const Session &session, QWidget *parent = nullptr);
+
+signals:
+    void logoutRequested();
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:
     void confirm();
     void openArchiveDialog();
-    void closeCash(); // Slot per la chiusura cassa di fine giornata
+    void closeCash();
 
 private:
-    QString getHiddenDataPath() const;
+    // ---- dati ----
     bool m_isAdmin;
-    QList<Product> cart;
-    QList<Order> orders;
+    Session m_session;
     QList<Product> menu;
-
-    QListWidget *cartView;
-    QLabel *total;
-    QComboBox *menuArea;
-    QPushButton *addDishBtn;
-    QPushButton *closeCashBtn;
-    QPushButton *archiveBtn;
-    QGridLayout *grid;
-    QTcpServer server;
-    QList<QTcpSocket*> kitchens;
+    QList<OrderLine> cart;
+    QList<Order> orders;
     int nextNumber = 1;
-
-    QString currentProject = "default";
+    QString currentProject;
     QString baseArchivePath;
+    QString sessionId;
+    QString currentArea;
+    bool showAllOrders = false;
+    bool editMode = false;
+    bool adminUnlocked = false;
 
-    void updateCart();
-    void removeSelected();
-    void rebuildAreaFilter();
+    // ---- interfaccia ----
+    QLabel *archiveLabel = nullptr;
+    QLabel *kitchenPill = nullptr;
+    QPushButton *tabCassa = nullptr;
+    QPushButton *tabOrdini = nullptr;
+    QStackedWidget *pages = nullptr;
+
+    QHBoxLayout *areaBarLayout = nullptr;
+    QButtonGroup *areaGroup = nullptr;
+    QScrollArea *productsScroll = nullptr;
+    DropHost *productsHost = nullptr;
+    QPushButton *editBtn = nullptr;
+    QFrame *editBar = nullptr;
+    QLabel *editAreaLabel = nullptr;
+    QFrame *cartCard = nullptr;
+    QGridLayout *grid = nullptr;
+    int gridColumns = 0;
+    QList<ProductTile *> tiles;
+
+    QLabel *cartTitle = nullptr;
+    QLabel *cartCount = nullptr;
+    QVBoxLayout *cartLayout = nullptr;
+    QLabel *totalLabel = nullptr;
+    QLineEdit *noteEdit = nullptr;
+    QPushButton *confirmBtn = nullptr;
+    QPushButton *clearBtn = nullptr;
+
+    QTableWidget *ordersTable = nullptr;
+    QPushButton *deliverBtn = nullptr;
+    QPushButton *reprintBtn = nullptr;
+    QPushButton *cancelBtn = nullptr;
+
+    QLabel *statusMsg = nullptr;
+    QTimer statusTimer;
+
+    // ---- rete ----
+    QTcpServer server;
+    QList<QTcpSocket *> kitchens;
+    QUdpSocket beacon;
+    QTimer heartbeat;
+
+    // costruzione UI
+    void buildUi();
+    QWidget *buildTopBar();
+    QWidget *buildCashPage();
+    QWidget *buildOrdersPage();
+    void showPage(int index);
+
+    // cassa
+    QStringList areasInMenuOrder() const;
+    void rebuildAreaBar();
     void rebuildProducts();
-    QMap<QString, int> parseMeat(const QString &input);
-    void addProduct();
+    int columnsForWidth() const;
+    void updateTileCounts();
+    void updateCart();
+    void addToCart(const Product &p);
+    void changeQty(int index, int delta);
+    void clearCart();
+
+    // modalità modifica del menu
+    bool ensureAdmin();
+    void setEditMode(bool on);
+    void updateEditBar();
+    bool productDialog(Product &p, bool isNew, bool *removeRequested);
+    void addProductInArea(const QString &area);
+    void editProduct(int menuIndex);
+    void dropTile(int from, const QPoint &pos);
+    void newArea();
+    void moveCurrentArea(int delta);
+    void renameCurrentArea();
+    void deleteCurrentArea();
+
+    // pagina ordini
+    void refreshOrdersTable();
+    void updateOrderButtons();
+    int selectedOrderNumber() const;
+    Order *findOrder(int number);
+    void toggleDelivered();
+    void cancelSelected();
+    void reprintSelected();
+
+    // stampa e impostazioni
+    void printReceipt(const Order &o, bool forceDialog = false);
+    QString receiptHtml(const Order &o) const;
+    void openMenuEditor();
+    void menuChanged();      // salva, aggiorna la cassa e avvisa le cucine
+    void changeTheme(bool professional);
+    void logout();
+    void openPrintSettings();
+    void showConnectionInfo();
+    void showMessage(const QString &text, const QString &kind = QString());
+
+    // archivio
+    void setProject(const QString &projectName);
+    void newSession();
+    void migrateLegacyArchives(const QString &base);
+    QString getProjectPath() const;
+    QString getHiddenDataPath() const;
     void loadMenu();
     void saveMenu();
-    QJsonObject jsonOrder(const Order &o) const;
-    void broadcast();
-    void newKitchen();
-
     void loadOrders();
     void saveOrders();
-    void setProject(const QString &projectName);
-    QString getProjectPath() const;
+    void ordersChanged();
+
+    // rete
+    void startNetwork();
+    void newKitchen();
+    void handleKitchenMessage(QTcpSocket *socket, const QJsonObject &message);
+    QByteArray snapshotMessage() const;
+    void broadcast();
+    void sendHeartbeat();
+    void updateKitchenPill();
+    QStringList localAddresses() const;
 };
 
 #endif // CASHWINDOW_H

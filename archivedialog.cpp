@@ -6,17 +6,41 @@
 #include <QFileDialog>
 #include <QSettings>
 
+namespace {
+QString g_accountFolder;
+}
+
+void ArchiveDialog::setAccountFolder(const QString &folder) { g_accountFolder = folder; }
+
+QString ArchiveDialog::archivesRoot() {
+    QString root = getBasePath(nullptr);
+    if (!g_accountFolder.isEmpty()) root += "/" + g_accountFolder;
+    QDir().mkpath(root);
+    return root;
+}
+
 ArchiveDialog::ArchiveDialog(QWidget *parent) : QDialog(parent) {
     setWindowTitle("Gestione Archivi");
-    setFixedSize(450, 380);
+    setMinimumSize(520, 520);
 
     ensureValidBasePath();
 
     auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(24, 22, 24, 22);
+    layout->setSpacing(8);
+
+    auto *title = new QLabel("Scegli l'archivio della sagra");
+    title->setProperty("role", "h1");
+    layout->addWidget(title);
+    auto *subtitle = new QLabel("Ogni archivio contiene menu, ordini e chiusure di una manifestazione.");
+    subtitle->setProperty("role", "muted");
+    subtitle->setWordWrap(true);
+    layout->addWidget(subtitle);
+    layout->addSpacing(8);
 
     // Gestione Cartella Principale
     auto *baseFolderBox = new QHBoxLayout;
-    basePathLabel = new QLabel(QString("<b>Cartella principale:</b><br><small>%1</small>").arg(baseArchivePath));
+    basePathLabel = new QLabel(QString("<b>Cartella dei tuoi archivi:</b><br><small>%1</small>").arg(archivesRoot()));
     basePathLabel->setWordWrap(true);
     auto *changeBaseBtn = new QPushButton("Cambia...", this);
     baseFolderBox->addWidget(basePathLabel, 1);
@@ -29,8 +53,9 @@ ArchiveDialog::ArchiveDialog(QWidget *parent) : QDialog(parent) {
     listWidget = new QListWidget(this);
     layout->addWidget(listWidget);
 
-    auto *loadBtn = new QPushButton("Carica Archivio Selezionato", this);
-    loadBtn->setStyleSheet("background-color: #4CAF50; color: white; padding: 6px; font-weight: bold;");
+    auto *loadBtn = new QPushButton("Apri archivio selezionato", this);
+    loadBtn->setProperty("variant", "primary");
+    loadBtn->setMinimumHeight(46);
     layout->addWidget(loadBtn);
 
     layout->addSpacing(10);
@@ -39,7 +64,8 @@ ArchiveDialog::ArchiveDialog(QWidget *parent) : QDialog(parent) {
     auto *newLayout = new QHBoxLayout;
     newNameEdit = new QLineEdit(this);
     newNameEdit->setPlaceholderText("Es. FESTA2026");
-    auto *createBtn = new QPushButton("Crea e Carica", this);
+    auto *createBtn = new QPushButton("Crea e apri", this);
+    createBtn->setMinimumHeight(40);
     newLayout->addWidget(newNameEdit);
     newLayout->addWidget(createBtn);
     layout->addLayout(newLayout);
@@ -52,6 +78,12 @@ ArchiveDialog::ArchiveDialog(QWidget *parent) : QDialog(parent) {
             accept();
         }
     });
+    // Doppio clic su un archivio = apri
+    connect(listWidget, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        selectedProject = item->text();
+        accept();
+    });
+    connect(newNameEdit, &QLineEdit::returnPressed, this, &ArchiveDialog::createProject);
 
     loadProjects();
 }
@@ -123,23 +155,24 @@ void ArchiveDialog::changeBaseFolder() {
         }
         baseArchivePath = newPath;
         settings.setValue("baseArchivePath", baseArchivePath);
-        basePathLabel->setText(QString("<b>Cartella principale:</b><br><small>%1</small>").arg(baseArchivePath));
+        basePathLabel->setText(QString("<b>Cartella dei tuoi archivi:</b><br><small>%1</small>").arg(archivesRoot()));
         loadProjects();
     }
 }
 
 void ArchiveDialog::loadProjects() {
     listWidget->clear();
-    QDir dir(baseArchivePath);
+    QDir dir(archivesRoot());
     QStringList projects = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     listWidget->addItems(projects);
+    if (listWidget->count() > 0) listWidget->setCurrentRow(0);
 }
 
 void ArchiveDialog::createProject() {
     QString name = newNameEdit->text().trimmed();
     if (name.isEmpty()) return;
 
-    QDir dir(baseArchivePath);
+    QDir dir(archivesRoot());
     if (!dir.exists(name)) {
         dir.mkdir(name);
         selectedProject = name;

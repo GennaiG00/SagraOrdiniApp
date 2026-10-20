@@ -1,44 +1,115 @@
 #ifndef KITCHENWINDOW_H
 #define KITCHENWINDOW_H
 
+#include <QElapsedTimer>
+#include <QJsonObject>
+#include <QList>
 #include <QMainWindow>
-#include <QTcpSocket>
-#include <QTableWidget>
-#include <QTextEdit>
-#include <QLineEdit>
-#include <QComboBox>
-#include <QPushButton>
-#include <QMap>
 #include <QSet>
+#include <QTcpSocket>
+#include <QTimer>
+#include <QUdpSocket>
 #include "product.h"
 
+class QButtonGroup;
+class QFrame;
+class QHBoxLayout;
+class QLabel;
+class QPushButton;
+class QScrollArea;
+class QVBoxLayout;
+
+// Schermo cucina (Kitchen Display):
+//  - riceve gli ordini dalla cassa in tempo reale e si ricollega da solo se la rete cade
+//  - ogni ordine è una scheda; si tocca un piatto per spuntarlo come pronto
+//  - le spunte tornano subito alla cassa (e agli altri schermi cucina)
+//  - filtro per postazione (Griglia, Cucina, Bar...) e riepilogo "da preparare"
 class KitchenWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit KitchenWindow(QWidget *parent = nullptr);
 
+signals:
+    void logoutRequested();
+    void menuUpdated();
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override;
+
 private slots:
-    void connectToCash();
+    void tryConnect();
+    void onConnected();
     void readData();
-    void refreshTable();
+    void onDiscovery();
+    void onTick();
 
 private:
-    QTcpSocket *socket;
-    QLineEdit *ipInput;
-    QPushButton *connectBtn;
-    QComboBox *areaCombo;
-    QTableWidget *table;
-    QTextEdit *history;
+    // ---- stato ----
+    QList<Order> orders;
+    QList<Product> menu;              // copia del menu della cassa
+    QString project;
+    QString session;
+    QList<QJsonObject> pendingOps;    // spunte fatte mentre la cassa non era raggiungibile
+    QSet<int> knownNumbers;
+    bool firstSnapshot = true;
+    qint64 clockOffsetMs = 0;         // differenza orologio cassa - cucina
+    QString station;                  // "" = tutte le postazioni
+    QStringList stationAreas;
+    bool showCompleted = false;
+    int lastMinute = -1;
+    int lastColumns = 0;
+    bool rebuildPending = false;
+    int lastBumped = -1;
 
-    QList<Order> allOrders;
-    QSet<int> processedOrders;
-    QMap<QString, int> cookedCounts; 
+    // ---- rete ----
+    QTcpSocket *socket = nullptr;
+    QUdpSocket *discovery = nullptr;
+    QTimer *tick = nullptr;
+    QElapsedTimer lastRx, connectClock, retryClock, pingClock;
+    bool autoDiscover = true;
+    QString manualHost;
+    QString discoveredHost;
+    QString lastHost;
+    QString currentHost;
 
-    void processOrder(const Order &o);
-    void addCooked(const QString &product, int amount);
+    // ---- interfaccia ----
+    QLabel *connPill = nullptr;
+    QLabel *clockLabel = nullptr;
+    QHBoxLayout *stationLayout = nullptr;
+    QButtonGroup *stationGroup = nullptr;
+    QFrame *banner = nullptr;
+    QLabel *bannerLabel = nullptr;
+    QPushButton *tabTodo = nullptr;
+    QPushButton *tabDone = nullptr;
+    QScrollArea *scroll = nullptr;
+    QFrame *undoBar = nullptr;
+    QLabel *undoLabel = nullptr;
+    QTimer undoTimer;
+    QLabel *summaryTitle = nullptr;
+    QVBoxLayout *summaryLayout = nullptr;
 
-    // Gestione salvataggio e caricamento locale
-    void saveCache();
+    void buildUi();
+    void openConnectionSettings();
+    void openMenuDialog();
+    void updateConnectionUi();
+    QString targetHost() const;
+
+    void send(const QJsonObject &message);
+    void queueOp(const QJsonObject &opIn);
+    void flushPending();
+    void setLineDone(int number, int line, bool done);
+    void setOrderDone(int number, bool done);
+
+    void requestRebuild();
+    void rebuild();
+    void rebuildStations();
+    void rebuildSummary();
+    QWidget *makeCard(const Order &o, bool completedView);
+    int ageMinutes(const Order &o) const;
+    int columnsForWidth() const;
+    bool lineVisible(const OrderLine &l) const { return station.isEmpty() || l.area == station; }
+
+    void saveCache() const;
     void loadCache();
 };
 
