@@ -5,6 +5,9 @@
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QSettings>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QUrl>
 
 namespace {
 QString g_accountFolder;
@@ -53,10 +56,18 @@ ArchiveDialog::ArchiveDialog(QWidget *parent) : QDialog(parent) {
     listWidget = new QListWidget(this);
     layout->addWidget(listWidget);
 
+    auto *listButtons = new QHBoxLayout;
+    auto *deleteBtn = new QPushButton("Elimina archivio…", this);
+    deleteBtn->setProperty("variant", "danger");
+    deleteBtn->setMinimumHeight(46);
+    deleteBtn->setAutoDefault(false);
     auto *loadBtn = new QPushButton("Apri archivio selezionato", this);
     loadBtn->setProperty("variant", "primary");
     loadBtn->setMinimumHeight(46);
-    layout->addWidget(loadBtn);
+    listButtons->addWidget(deleteBtn);
+    listButtons->addWidget(loadBtn, 1);
+    layout->addLayout(listButtons);
+    connect(deleteBtn, &QPushButton::clicked, this, &ArchiveDialog::deleteProject);
 
     layout->addSpacing(10);
     layout->addWidget(new QLabel("<b>Oppure crea un nuovo archivio:</b>"));
@@ -164,7 +175,8 @@ void ArchiveDialog::loadProjects() {
     listWidget->clear();
     QDir dir(archivesRoot());
     QStringList projects = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    listWidget->addItems(projects);
+    for (const QString &p : projects)
+        if (!p.startsWith('_')) listWidget->addItem(p);   // "_Riepiloghi conservati" non è un archivio
     if (listWidget->count() > 0) listWidget->setCurrentRow(0);
 }
 
@@ -181,3 +193,56 @@ void ArchiveDialog::createProject() {
         QMessageBox::warning(this, "Errore", "Un archivio con questo nome esiste già nella cartella selezionata!");
     }
 }   
+
+void ArchiveDialog::deleteProject() {
+    auto *item = listWidget->currentItem();
+    if (!item) return;
+    const QString name = item->text();
+    if (name == currentArchive) {
+        QMessageBox::information(this, "Elimina archivio",
+                                 "Questo archivio è aperto in cassa. Apri prima un altro archivio, poi potrai eliminarlo.");
+        return;
+    }
+
+    const QString root = archivesRoot();
+    const QString path = root + "/" + name;
+    const QString pdfDir = path + "/Riepiloghi";
+    const bool hasPdf = !QDir(pdfDir).entryList({"*.pdf"}, QDir::Files).isEmpty();
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle("Elimina archivio");
+    box.setText(QString("Eliminare l'archivio \"%1\"?").arg(name));
+    box.setInformativeText("Menu, ordini e storico (cifrati) verranno cancellati definitivamente: "
+                           "non si possono recuperare.");
+    QPushButton *keep = hasPdf ? box.addButton("Elimina, tieni i PDF", QMessageBox::DestructiveRole) : nullptr;
+    QPushButton *all = box.addButton(hasPdf ? "Elimina anche i PDF" : "Elimina", QMessageBox::DestructiveRole);
+    box.addButton("Annulla", QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() != keep && box.clickedButton() != all) return;
+
+    QString keptAt;
+    if (box.clickedButton() == keep) {
+        // I PDF si spostano in "_Riepiloghi conservati/<archivio>" nella cartella dell'account
+        QString dest = root + "/_Riepiloghi conservati/" + name;
+        if (QDir(dest).exists()) dest += " " + QDateTime::currentDateTime().toString("yyyy-MM-dd_hh-mm");
+        QDir().mkpath(root + "/_Riepiloghi conservati");
+        if (!QDir().rename(pdfDir, dest)) {
+            QMessageBox::critical(this, "Elimina archivio", "Non è stato possibile mettere da parte i PDF: archivio non eliminato.");
+            return;
+        }
+        keptAt = dest;
+    }
+
+    if (!QDir(path).removeRecursively()) {
+        QMessageBox::warning(this, "Elimina archivio", "Alcuni file non sono stati eliminati (controlla i permessi della cartella).");
+    }
+    loadProjects();
+
+    if (!keptAt.isEmpty()) {
+        if (QMessageBox::information(this, "Archivio eliminato",
+                                     QString("Archivio eliminato. I PDF sono in:\n%1\n\nVuoi aprire la cartella?").arg(keptAt),
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+            QDesktopServices::openUrl(QUrl::fromLocalFile(keptAt));
+    }
+}

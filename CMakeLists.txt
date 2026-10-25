@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(SagraOrdini VERSION 0.5 LANGUAGES CXX)
+project(SagraOrdini VERSION 0.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,10 +40,41 @@ set(SOURCES
         account.cpp
 )
 
-# Target 1: SagraOrdini
-qt_add_executable(SagraOrdini ${SOURCES})
-target_link_libraries(SagraOrdini PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
+# ---------------------------------------------------------------------------
+# Icona e informazioni del programma
+# ---------------------------------------------------------------------------
+set(APP_ICON_MAC "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.icns")
+set_source_files_properties(${APP_ICON_MAC} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+set(APP_ICON_WIN "")
+if(WIN32)
+    set(APP_ICON_WIN "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+    file(WRITE ${APP_ICON_WIN} "IDI_ICON1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.ico\"\n")
+endif()
 
-# Target 2: appSagraApp
-qt_add_executable(appSagraApp ${SOURCES})
-target_link_libraries(appSagraApp PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
+qt_add_executable(SagraOrdini MACOSX_BUNDLE WIN32 ${SOURCES} ${APP_ICON_MAC} ${APP_ICON_WIN})
+target_link_libraries(SagraOrdini PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
+qt_add_resources(SagraOrdini "risorse" PREFIX "/" FILES resources/icon.png)
+
+set_target_properties(SagraOrdini PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/Info.plist.in"
+    MACOSX_BUNDLE_BUNDLE_NAME "Sagra Ordini"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "it.sagraordini.app"
+    MACOSX_BUNDLE_ICON_FILE "icon.icns"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+)
+
+# ---------------------------------------------------------------------------
+# Installazione / pacchetto: copia accanto al programma le librerie Qt necessarie
+# (vedi scripts/crea_pacchetto_mac.sh e scripts/crea_pacchetto_windows.bat)
+# ---------------------------------------------------------------------------
+install(TARGETS SagraOrdini
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION .
+)
+qt_generate_deploy_app_script(
+    TARGET SagraOrdini
+    OUTPUT_SCRIPT deploy_script
+    NO_UNSUPPORTED_PLATFORM_ERROR
+)
+install(SCRIPT ${deploy_script})

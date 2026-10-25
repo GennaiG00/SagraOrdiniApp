@@ -4,10 +4,12 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDialogButtonBox>
 #include <QClipboard>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -56,10 +58,10 @@ LoginDialog::LoginDialog(QWidget *parent) : QDialog(parent) {
     v->setContentsMargins(34, 28, 34, 24);
     v->setSpacing(6);
 
-    auto *badge = new QLabel("SO");
-    badge->setObjectName("LoginBadge");
-    badge->setFixedSize(56, 56);
+    auto *badge = new QLabel;
+    badge->setFixedSize(72, 72);
     badge->setAlignment(Qt::AlignCenter);
+    badge->setPixmap(QIcon(":/resources/icon.png").pixmap(72, 72));
     v->addWidget(badge, 0, Qt::AlignHCenter);
     v->addSpacing(4);
     auto *title = new QLabel("Sagra Ordini");
@@ -92,7 +94,7 @@ LoginDialog::LoginDialog(QWidget *parent) : QDialog(parent) {
 
     auto *bottom = new QHBoxLayout;
     auto *kitchen = linkButton("Apri schermo cucina");
-    kitchen->setToolTip("Lo schermo cucina non richiede un account: si collega alla cassa sulla rete");
+    kitchen->setToolTip("Non serve un account, ma serve il codice cucina deciso dalla cassa");
     auto *quit = linkButton("Esci");
     bottom->addWidget(kitchen);
     bottom->addStretch();
@@ -100,6 +102,40 @@ LoginDialog::LoginDialog(QWidget *parent) : QDialog(parent) {
     v->addLayout(bottom);
 
     connect(kitchen, &QPushButton::clicked, this, [this] {
+        // Codice di accesso alla cucina: lo controlla la cassa quando lo schermo si collega
+        QSettings pc(AppInfo::Org, AppInfo::App);
+        QDialog d(this);
+        d.setWindowTitle("Schermo cucina");
+        d.setMinimumWidth(380);
+        auto *dv = new QVBoxLayout(&d);
+        dv->setContentsMargins(24, 22, 24, 20);
+        dv->setSpacing(10);
+        auto *t = new QLabel("Codice cucina");
+        t->setProperty("role", "h1");
+        auto *s = new QLabel("Scrivi il codice che trovi sulla cassa (Menu ☰ → Codice cucina).");
+        s->setProperty("role", "muted");
+        s->setWordWrap(true);
+        auto *edit = new QLineEdit(pc.value("kitchen/code").toString());
+        edit->setEchoMode(QLineEdit::Password);
+        edit->setPlaceholderText("Codice");
+        auto *remember = new QCheckBox("Ricorda su questo computer");
+        remember->setChecked(!edit->text().isEmpty());
+        auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        box->button(QDialogButtonBox::Ok)->setText("Apri cucina");
+        box->button(QDialogButtonBox::Ok)->setProperty("variant", "primary");
+        dv->addWidget(t);
+        dv->addWidget(s);
+        dv->addWidget(edit);
+        dv->addWidget(remember);
+        dv->addWidget(box);
+        connect(box, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        connect(box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        edit->setFocus();
+        if (d.exec() != QDialog::Accepted) return;
+        m_kitchenCode = edit->text().trimmed();
+        if (m_kitchenCode.isEmpty()) return;
+        if (remember->isChecked()) pc.setValue("kitchen/code", m_kitchenCode);
+        else pc.remove("kitchen/code");
         m_role = Cucina;
         accept();
     });

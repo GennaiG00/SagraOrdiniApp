@@ -18,6 +18,10 @@ constexpr quint16 TcpPort = 45454;        // la cassa ascolta qui
 constexpr quint16 DiscoveryPort = 45455;  // la cassa annuncia la sua presenza (UDP)
 constexpr int PingIntervalMs = 2000;      // battito cardiaco in entrambe le direzioni
 constexpr int DeadAfterMs = 7000;         // senza dati per così tanto → riconnessione
+
+// Il codice cucina non viaggia mai sulla rete: la cassa manda un numero casuale (nonce)
+// e la cucina risponde con HMAC-SHA256(codice, nonce).
+QString proof(const QString &code, const QString &nonce);
 }
 
 // Chiavi QSettings condivise

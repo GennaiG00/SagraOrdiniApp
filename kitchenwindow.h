@@ -27,7 +27,7 @@ class QVBoxLayout;
 class KitchenWindow : public QMainWindow {
     Q_OBJECT
 public:
-    explicit KitchenWindow(QWidget *parent = nullptr);
+    explicit KitchenWindow(const QString &accessCode, QWidget *parent = nullptr);
 
 signals:
     void logoutRequested();
@@ -54,6 +54,8 @@ private:
     bool firstSnapshot = true;
     qint64 clockOffsetMs = 0;         // differenza orologio cassa - cucina
     QString station;                  // "" = tutte le postazioni
+    QString accessCode;               // codice cucina scritto all'accesso (solo in memoria)
+    bool denied = false;              // la cassa ha rifiutato il codice: niente riconnessioni
     QStringList stationAreas;
     bool showCompleted = false;
     int lastMinute = -1;
@@ -91,6 +93,7 @@ private:
     void buildUi();
     void openConnectionSettings();
     void openMenuDialog();
+    void handleDenied(const QString &reason);
     void updateConnectionUi();
     QString targetHost() const;
 

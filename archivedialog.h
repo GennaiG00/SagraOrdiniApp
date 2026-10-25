@@ -13,6 +13,7 @@ class ArchiveDialog : public QDialog {
 public:
     explicit ArchiveDialog(QWidget *parent = nullptr);
     QString getSelectedProject() const;
+    void setCurrentArchive(const QString &name) { currentArchive = name; }
     static QString getBasePath(QWidget *parent = nullptr); // Metodo statico helper
 
     // Sottocartella dell'account collegato: ogni account vede solo i propri archivi
@@ -22,6 +23,7 @@ public:
 private slots:
     void createProject();
     void changeBaseFolder();
+    void deleteProject();
 
 private:
     QListWidget *listWidget;
@@ -29,6 +31,7 @@ private:
     QLabel *basePathLabel;
     QString selectedProject;
     QString baseArchivePath;
+    QString currentArchive;   // aperto in cassa: non si può eliminare
 
     void loadProjects();
     void ensureValidBasePath();

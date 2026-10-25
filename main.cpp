@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QIcon>
 #include <memory>
 #include "cashwindow.h"
 #include "crypto.h"
@@ -10,6 +11,8 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName("SagraOrdini");
     QApplication::setApplicationName("SagraOrdini");
+    QApplication::setApplicationDisplayName("Sagra Ordini");
+    QApplication::setWindowIcon(QIcon(":/resources/icon.png"));
     Theme::apply(app);
 
     // Ciclo di accesso: "Esci" dalla cassa o dalla cucina riporta qui
@@ -21,7 +24,7 @@ int main(int argc, char *argv[]) {
         bool backToLogin = false;
         std::unique_ptr<QMainWindow> window;
         if (login.getRole() == LoginDialog::Cucina) {
-            auto *kitchen = new KitchenWindow;
+            auto *kitchen = new KitchenWindow(login.kitchenCode());
             QObject::connect(kitchen, &KitchenWindow::logoutRequested, &app, [&] {
                 backToLogin = true;
                 QApplication::quit();

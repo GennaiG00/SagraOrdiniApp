@@ -19,10 +19,12 @@ public:
 
     Role getRole() const { return m_role; }
     Session session() const { return m_session; }
+    QString kitchenCode() const { return m_kitchenCode; }
 
 private:
     Role m_role = Cassa;
     Session m_session;
+    QString m_kitchenCode;
 
     QStackedWidget *pages = nullptr;
     // accesso

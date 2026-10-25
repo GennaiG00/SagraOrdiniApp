@@ -1,6 +1,7 @@
 #ifndef CASHWINDOW_H
 #define CASHWINDOW_H
 
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QMainWindow>
@@ -75,6 +76,7 @@ private:
     QFrame *editBar = nullptr;
     QLabel *editAreaLabel = nullptr;
     QFrame *cartCard = nullptr;
+    QPushButton *printerBtn = nullptr;
     QGridLayout *grid = nullptr;
     int gridColumns = 0;
     QList<ProductTile *> tiles;
@@ -97,7 +99,9 @@ private:
 
     // ---- rete ----
     QTcpServer server;
-    QList<QTcpSocket *> kitchens;
+    QList<QTcpSocket *> kitchens;                 // solo schermi cucina che hanno dato il codice giusto
+    QString kitchenCode;                          // codice di accesso alla cucina (cifrato su disco)
+    QHash<QString, QList<qint64>> authFailures;   // tentativi sbagliati per indirizzo
     QUdpSocket beacon;
     QTimer heartbeat;
 
@@ -149,7 +153,11 @@ private:
     void changeTheme(bool professional);
     void logout();
     void openPrintSettings();
+    QString choosePrinter();
+    void updatePrinterLabel();
+    void openHistory();
     void showConnectionInfo();
+    void openKitchenCode();
     void showMessage(const QString &text, const QString &kind = QString());
 
     // archivio
@@ -158,6 +166,11 @@ private:
     void migrateLegacyArchives(const QString &base);
     QString getProjectPath() const;
     QString getHiddenDataPath() const;
+    QString kitchenCodePath() const;
+    bool loadKitchenCode();                 // true = ne è stato creato uno nuovo
+    void saveKitchenCode() const;
+    void authenticateKitchen(QTcpSocket *socket, const QJsonObject &hello);
+    void denyKitchen(QTcpSocket *socket, const QString &reason);
     void loadMenu();
     void saveMenu();
     void loadOrders();

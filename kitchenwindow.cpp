@@ -59,7 +59,7 @@ void clearLayout(QLayout *layout) {
 // ===========================================================================
 // Costruzione
 // ===========================================================================
-KitchenWindow::KitchenWindow(QWidget *parent) : QMainWindow(parent) {
+KitchenWindow::KitchenWindow(const QString &code, QWidget *parent) : QMainWindow(parent), accessCode(code) {
     setWindowTitle("Sagra Ordini — Cucina");
     resize(1366, 840);
 
@@ -281,7 +281,23 @@ QString KitchenWindow::targetHost() const {
     return lastHost;   // ultimo indirizzo che ha funzionato
 }
 
+void KitchenWindow::handleDenied(const QString &reason) {
+    if (denied) return;
+    denied = true;
+    socket->abort();
+    const bool locked = reason == "locked";
+    if (!locked) QSettings(AppInfo::Org, AppInfo::App).remove("kitchen/code");   // non ricordare un codice sbagliato
+    QTimer::singleShot(0, this, [this, locked] {
+        QMessageBox::warning(this, locked ? "Troppi tentativi" : "Codice errato",
+                             locked ? "Troppi tentativi con un codice sbagliato. Riprova tra 10 minuti."
+                                    : "Il codice cucina non è corretto.\nChiedilo a chi gestisce la cassa "
+                                      "(Menu ☰ → Codice cucina).");
+        emit logoutRequested();
+    });
+}
+
 void KitchenWindow::tryConnect() {
+    if (denied) return;
     if (socket->state() != QAbstractSocket::UnconnectedState) return;
     const QString host = targetHost();
     if (host.isEmpty()) {
@@ -303,8 +319,7 @@ void KitchenWindow::onConnected() {
     lastHost = currentHost;
     QSettings(AppInfo::Org, AppInfo::App).setValue("kitchen/lastHost", lastHost);
 
-    send({{"type", "hello"}, {"role", "kitchen"}, {"station", station}, {"host", QSysInfo::machineHostName()}});
-    flushPending();
+    // Il "hello" con la prova del codice parte quando la cassa manda la sua sfida (vedi readData)
     updateConnectionUi();
 }
 
@@ -502,7 +517,19 @@ void KitchenWindow::readData() {
         const auto doc = QJsonDocument::fromJson(socket->readLine());
         if (!doc.isObject()) continue;
         const QJsonObject j = doc.object();
-        if (j["type"].toString() != "orders") continue;   // ping e altro: basta aver aggiornato lastRx
+        const QString type = j["type"].toString();
+        if (type == "challenge") {
+            send({{"type", "hello"}, {"role", "kitchen"}, {"station", station},
+                  {"host", QSysInfo::machineHostName()},
+                  {"proof", Net::proof(accessCode, j["nonce"].toString())}});
+            flushPending();
+            continue;
+        }
+        if (type == "denied") {
+            handleDenied(j["reason"].toString());
+            return;
+        }
+        if (type != "orders") continue;   // ping e altro: basta aver aggiornato lastRx
 
         if (j.contains("menu")) {
             QList<Product> newMenu;

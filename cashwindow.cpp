@@ -30,6 +30,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkInterface>
@@ -41,6 +42,7 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSet>
+#include <QStandardPaths>
 #include <QSettings>
 #include <QShortcut>
 #include <QSpinBox>
@@ -106,10 +108,21 @@ void clearLayout(QLayout *layout) {
 CashWindow::CashWindow(const Session &session, QWidget *parent)
     : QMainWindow(parent), m_isAdmin(true), m_session(session) {
     setWindowTitle(QString("Sagra Ordini — Cassa · %1").arg(m_session.displayName));
+
+    // Dalla v0.6 si stampa subito sulla stampante scelta una volta sola
+    {
+        QSettings pc(AppInfo::Org, AppInfo::App);
+        if (!pc.value("print/migratedV6").toBool()) {
+            if (pc.value("print/mode").toString() == "dialog") pc.setValue("print/mode", "direct");
+            pc.setValue("print/migratedV6", true);
+        }
+    }
     resize(1280, 800);
 
     buildUi();
+    const bool newCode = loadKitchenCode();
     startNetwork();
+    if (newCode) QTimer::singleShot(600, this, &CashWindow::openKitchenCode);   // la prima volta lo mostriamo
 
     // Ogni account ha la sua cartella dentro la cartella archivi
     const QString base = ArchiveDialog::getBasePath(this);
@@ -138,6 +151,13 @@ void CashWindow::buildUi() {
     auto *ipLabel = new QLabel(QString("IP cassa: %1").arg(localAddresses().join("  ·  ")));
     ipLabel->setToolTip("Indirizzo da inserire in cucina se non trova la cassa da sola");
     statusBar()->addPermanentWidget(ipLabel);
+    printerBtn = new QPushButton;
+    printerBtn->setProperty("variant", "ghost");
+    printerBtn->setCursor(Qt::PointingHandCursor);
+    printerBtn->setToolTip("Clicca per cambiare la stampante degli scontrini");
+    connect(printerBtn, &QPushButton::clicked, this, [this] { choosePrinter(); });
+    statusBar()->addPermanentWidget(printerBtn);
+    updatePrinterLabel();
     statusBar()->setSizeGripEnabled(false);
 
     statusTimer.setSingleShot(true);
@@ -218,7 +238,9 @@ QWidget *CashWindow::buildTopBar() {
     addItem("Cambia archivio…", &CashWindow::openArchiveDialog);
     addItem("Modifica menu in tabella (avanzato)…", &CashWindow::openMenuEditor);
     addItem("Impostazioni stampa…", &CashWindow::openPrintSettings);
+    addItem("Storico giornate…", &CashWindow::openHistory);
     addItem("Collegamento cucine…", &CashWindow::showConnectionInfo);
+    addItem("Codice cucina…", &CashWindow::openKitchenCode);
     // Aspetto: tema professionale o caldo
     auto *looks = m->addMenu("Aspetto");
     auto *proAct = looks->addAction("Professionale");
@@ -848,8 +870,8 @@ void CashWindow::cancelSelected() {
 void CashWindow::reprintSelected() {
     const Order *o = findOrder(selectedOrderNumber());
     if (!o) return;
-    ArchiveSettings s(getHiddenDataPath());
-    printReceipt(*o, s.value("print/mode", "dialog").toString() == "none");
+    QSettings pc(AppInfo::Org, AppInfo::App);
+    printReceipt(*o, pc.value("print/mode", "direct").toString() == "none");
 }
 
 void CashWindow::ordersChanged() {
@@ -888,25 +910,84 @@ QString CashWindow::receiptHtml(const Order &o) const {
     return h;
 }
 
+// La stampante è un'impostazione di questo PC (vale per tutti gli archivi);
+// intestazione e piè di pagina dello scontrino sono dell'archivio.
+QString CashWindow::choosePrinter() {
+    const QStringList names = QPrinterInfo::availablePrinterNames();
+    if (names.isEmpty()) {
+        QMessageBox::warning(this, "Stampante",
+                             "Nessuna stampante installata su questo computer.\n"
+                             "Aggiungila nelle Impostazioni di sistema del Mac e riprova.");
+        return QString();
+    }
+    QSettings pc(AppInfo::Org, AppInfo::App);
+    QDialog d(this);
+    d.setWindowTitle("Stampante degli scontrini");
+    d.setMinimumWidth(460);
+    auto *v = new QVBoxLayout(&d);
+    v->setContentsMargins(24, 22, 24, 20);
+    v->setSpacing(10);
+    auto *title = new QLabel("Su quale stampante escono gli scontrini?");
+    title->setProperty("role", "h1");
+    auto *sub = new QLabel("La scelta viene ricordata: da ora in poi \"Conferma ordine\" stampa subito, senza "
+                           "finestre. Puoi cambiarla quando vuoi cliccando la stampante in basso a destra.");
+    sub->setProperty("role", "muted");
+    sub->setWordWrap(true);
+    auto *combo = new QComboBox;
+    combo->addItems(names);
+    const QString current = pc.value("print/printer", QPrinterInfo::defaultPrinterName()).toString();
+    combo->setCurrentIndex(qMax(0, combo->findText(current)));
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText("Usa questa stampante");
+    buttons->button(QDialogButtonBox::Ok)->setProperty("variant", "primary");
+    v->addWidget(title);
+    v->addWidget(sub);
+    v->addWidget(combo);
+    v->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    if (d.exec() != QDialog::Accepted) return QString();
+
+    pc.setValue("print/printer", combo->currentText());
+    pc.setValue("print/mode", "direct");
+    updatePrinterLabel();
+    return combo->currentText();
+}
+
+void CashWindow::updatePrinterLabel() {
+    if (!printerBtn) return;
+    QSettings pc(AppInfo::Org, AppInfo::App);
+    const QString mode = pc.value("print/mode", "direct").toString();
+    const QString name = pc.value("print/printer").toString();
+    if (mode == "none") printerBtn->setText(QString::fromUtf8("🖨  Scontrino disattivato"));
+    else if (mode == "dialog") printerBtn->setText(QString::fromUtf8("🖨  Chiedi ogni volta"));
+    else printerBtn->setText(name.isEmpty() ? QString::fromUtf8("🖨  Scegli stampante")
+                                            : QString::fromUtf8("🖨  %1").arg(name));
+}
+
 void CashWindow::printReceipt(const Order &o, bool forceDialog) {
-    ArchiveSettings s(getHiddenDataPath());
-    const QString mode = s.value("print/mode", "dialog").toString();
+    QSettings pc(AppInfo::Org, AppInfo::App);
+    const QString mode = pc.value("print/mode", "direct").toString();
     if (mode == "none" && !forceDialog) return;
 
     QPrinter printer(QPrinter::HighResolution);
-    printer.setCopyCount(qMax(1, s.value("print/copies", 1).toInt()));
+    printer.setCopyCount(qMax(1, pc.value("print/copies", 1).toInt()));
 
-    if (mode == "direct" && !forceDialog) {
-        const QString name = s.value("print/printer").toString();
-        if (!name.isEmpty()) printer.setPrinterName(name);
-        if (!printer.isValid()) {
-            showMessage("Stampante non trovata: controlla ☰ Menu → Impostazioni stampa", "warning");
-            return;
-        }
-    } else {
+    if (mode == "dialog" || forceDialog) {
         QPrintDialog dialog(&printer, this);
         dialog.setWindowTitle(QString("Stampa scontrino — ordine n° %1").arg(o.number));
         if (dialog.exec() != QDialog::Accepted) return;
+    } else {
+        QString name = pc.value("print/printer").toString();
+        // prima volta, o stampante scollegata/rinominata: la si sceglie una volta e basta
+        if (name.isEmpty() || QPrinterInfo::printerInfo(name).isNull()) name = choosePrinter();
+        if (name.isEmpty()) return;
+        printer.setPrinterName(name);
+        if (!printer.isValid()) {
+            showMessage(QString("Stampante \"%1\" non disponibile: clicca la stampante in basso a destra").arg(name),
+                        "warning");
+            return;
+        }
     }
 
     QTextDocument doc;
@@ -915,6 +996,7 @@ void CashWindow::printReceipt(const Order &o, bool forceDialog) {
 }
 
 void CashWindow::openPrintSettings() {
+    QSettings pc(AppInfo::Org, AppInfo::App);
     ArchiveSettings s(getHiddenDataPath());
 
     QDialog d(this);
@@ -925,10 +1007,10 @@ void CashWindow::openPrintSettings() {
     form->setSpacing(14);
 
     auto *mode = new QComboBox;
-    mode->addItem("Non stampare lo scontrino", "none");
-    mode->addItem("Chiedi ogni volta (finestra di stampa)", "dialog");
     mode->addItem("Stampa subito sulla stampante scelta", "direct");
-    mode->setCurrentIndex(qMax(0, mode->findData(s.value("print/mode", "dialog").toString())));
+    mode->addItem("Chiedi ogni volta (finestra di stampa)", "dialog");
+    mode->addItem("Non stampare lo scontrino", "none");
+    mode->setCurrentIndex(qMax(0, mode->findData(pc.value("print/mode", "direct").toString())));
 
     auto *printer = new QComboBox;
     const QStringList names = QPrinterInfo::availablePrinterNames();
@@ -936,7 +1018,7 @@ void CashWindow::openPrintSettings() {
         printer->addItem("(nessuna stampante trovata)");
     } else {
         printer->addItems(names);
-        const QString current = s.value("print/printer", QPrinterInfo::defaultPrinterName()).toString();
+        const QString current = pc.value("print/printer", QPrinterInfo::defaultPrinterName()).toString();
         printer->setCurrentIndex(qMax(0, printer->findText(current)));
     }
 
@@ -945,13 +1027,13 @@ void CashWindow::openPrintSettings() {
     auto *footer = new QLineEdit(s.value("print/footer", "Grazie e buon appetito!").toString());
     auto *copies = new QSpinBox;
     copies->setRange(1, 3);
-    copies->setValue(s.value("print/copies", 1).toInt());
+    copies->setValue(pc.value("print/copies", 1).toInt());
 
     form->addRow("Scontrino:", mode);
     form->addRow("Stampante:", printer);
+    form->addRow("Copie:", copies);
     form->addRow("Intestazione:", header);
     form->addRow("Piè di pagina:", footer);
-    form->addRow("Copie:", copies);
 
     auto updateEnabled = [=] { printer->setEnabled(mode->currentData().toString() == "direct" && !names.isEmpty()); };
     connect(mode, &QComboBox::currentIndexChanged, &d, updateEnabled);
@@ -962,12 +1044,14 @@ void CashWindow::openPrintSettings() {
     form->addRow(buttons);
 
     auto store = [&] {
-        s.setValue("print/mode", mode->currentData().toString());
-        if (!names.isEmpty()) s.setValue("print/printer", printer->currentText());
+        pc.setValue("print/mode", mode->currentData().toString());
+        if (!names.isEmpty()) pc.setValue("print/printer", printer->currentText());
+        pc.setValue("print/copies", copies->value());
+        pc.sync();
         s.setValue("print/header", header->text().trimmed());
         s.setValue("print/footer", footer->text().trimmed());
-        s.setValue("print/copies", copies->value());
         s.sync();
+        updatePrinterLabel();
     };
     connect(test, &QPushButton::clicked, &d, [&] {
         store();
@@ -982,6 +1066,113 @@ void CashWindow::openPrintSettings() {
     });
     connect(buttons, &QDialogButtonBox::accepted, &d, [&] { store(); d.accept(); });
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    d.exec();
+}
+
+// ===========================================================================
+// Storico delle giornate chiuse (dati cifrati in .data/storico, PDF in Riepiloghi)
+// ===========================================================================
+void CashWindow::openHistory() {
+    if (currentProject.isEmpty()) return;
+    const QString historyDir = getHiddenDataPath() + "/storico";
+    const QString reportDir = getProjectPath() + "/Riepiloghi";
+
+    QDialog d(this);
+    d.setWindowTitle("Storico giornate");
+    d.resize(760, 520);
+    auto *v = new QVBoxLayout(&d);
+    v->setContentsMargins(22, 20, 22, 18);
+    v->setSpacing(10);
+    auto *title = new QLabel(QString("Storico — %1").arg(currentProject));
+    title->setProperty("role", "h1");
+    auto *sub = new QLabel("Le giornate chiuse con \"Chiudi cassa\". Puoi eliminare i dati di una giornata "
+                           "e decidere se tenere il PDF di riepilogo.");
+    sub->setProperty("role", "muted");
+    sub->setWordWrap(true);
+    auto *table = new QTableWidget(0, 4);
+    table->setHorizontalHeaderLabels({"Chiusura", "Ordini", "Incasso", "PDF"});
+    table->verticalHeader()->setVisible(false);
+    table->verticalHeader()->setDefaultSectionSize(44);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->setShowGrid(false);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int c = 1; c < 4; ++c) table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+
+    auto *buttons = new QHBoxLayout;
+    auto *openPdf = new QPushButton("Apri PDF");
+    auto *openFolder = new QPushButton("Apri cartella Riepiloghi");
+    auto *del = new QPushButton("Elimina giornata…");
+    del->setProperty("variant", "danger");
+    auto *close = new QPushButton("Chiudi");
+    close->setProperty("variant", "primary");
+    buttons->addWidget(openPdf);
+    buttons->addWidget(openFolder);
+    buttons->addStretch();
+    buttons->addWidget(del);
+    buttons->addWidget(close);
+    v->addWidget(title);
+    v->addWidget(sub);
+    v->addWidget(table, 1);
+    v->addLayout(buttons);
+
+    auto stampOf = [table](int row) {
+        const auto *item = row >= 0 ? table->item(row, 0) : nullptr;
+        return item ? item->data(Qt::UserRole).toString() : QString();
+    };
+    auto refresh = [=] {
+        QDir dir(historyDir);
+        const QStringList files = dir.entryList({"chiusura_*.json"}, QDir::Files, QDir::Name | QDir::Reversed);
+        table->setRowCount(files.size());
+        for (int r = 0; r < files.size(); ++r) {
+            const QString stamp = files[r].mid(9, files[r].size() - 9 - 5);   // chiusura_<stamp>.json
+            const QJsonObject o = QJsonDocument::fromJson(DataStore::read(dir.filePath(files[r]))).object();
+            const QDateTime when = QDateTime::fromString(stamp, "yyyy-MM-dd_hh-mm-ss");
+            auto *dateItem = makeItem(when.isValid() ? QLocale(QLocale::Italian).toString(when, "dddd d MMMM yyyy, HH:mm")
+                                                     : stamp);
+            dateItem->setData(Qt::UserRole, stamp);
+            table->setItem(r, 0, dateItem);
+            table->setItem(r, 1, makeItem(QString::number(o["totale_ordini"].toInt())));
+            table->setItem(r, 2, makeItem(Model::euro(o["incasso_totale"].toDouble())));
+            const bool hasPdf = QFile::exists(QString("%1/chiusura_%2.pdf").arg(reportDir, stamp));
+            table->setItem(r, 3, makeItem(hasPdf ? QString("sì") : QString("—")));
+        }
+        if (table->rowCount() > 0) table->selectRow(0);
+        openPdf->setEnabled(table->rowCount() > 0);
+        del->setEnabled(table->rowCount() > 0);
+    };
+    refresh();
+
+    connect(openPdf, &QPushButton::clicked, &d, [=] {
+        const QString pdf = QString("%1/chiusura_%2.pdf").arg(reportDir, stampOf(table->currentRow()));
+        if (QFile::exists(pdf)) QDesktopServices::openUrl(QUrl::fromLocalFile(pdf));
+    });
+    connect(openFolder, &QPushButton::clicked, &d, [=] {
+        QDir().mkpath(reportDir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(reportDir));
+    });
+    connect(close, &QPushButton::clicked, &d, &QDialog::accept);
+    connect(del, &QPushButton::clicked, &d, [=, &d] {
+        const QString stamp = stampOf(table->currentRow());
+        if (stamp.isEmpty()) return;
+        const QString pdf = QString("%1/chiusura_%2.pdf").arg(reportDir, stamp);
+        QMessageBox box(&d);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle("Elimina giornata");
+        box.setText(QString("Eliminare i dati della giornata %1?").arg(table->item(table->currentRow(), 0)->text()));
+        box.setInformativeText("Riepilogo e ordini salvati di quella giornata verranno cancellati definitivamente.");
+        QPushButton *keepPdf = QFile::exists(pdf) ? box.addButton("Elimina, tieni il PDF", QMessageBox::DestructiveRole) : nullptr;
+        QPushButton *all = box.addButton(QFile::exists(pdf) ? "Elimina anche il PDF" : "Elimina", QMessageBox::DestructiveRole);
+        box.addButton("Annulla", QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() != keepPdf && box.clickedButton() != all) return;
+        QFile::remove(QString("%1/chiusura_%2.json").arg(historyDir, stamp));
+        QFile::remove(QString("%1/ordini_%2.json").arg(historyDir, stamp));
+        if (box.clickedButton() == all) QFile::remove(pdf);
+        refresh();
+    });
     d.exec();
 }
 
@@ -1067,6 +1258,7 @@ QString CashWindow::getHiddenDataPath() const {
 
 void CashWindow::openArchiveDialog() {
     ArchiveDialog dlg(this);
+    dlg.setCurrentArchive(currentProject);
     if (dlg.exec() == QDialog::Accepted && !dlg.getSelectedProject().isEmpty()) {
         baseArchivePath = ArchiveDialog::archivesRoot();
         setProject(dlg.getSelectedProject());
@@ -1369,7 +1561,7 @@ void CashWindow::newKitchen() {
         socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         socket->setProperty("lastRx", QDateTime::currentMSecsSinceEpoch());
-        kitchens.append(socket);
+        socket->setProperty("authed", false);
 
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             kitchens.removeAll(socket);
@@ -1384,13 +1576,128 @@ void CashWindow::newKitchen() {
             }
         });
 
-        socket->write(snapshotMessage());
+        // Nessun dato finché la cucina non dimostra di conoscere il codice
+        const QString nonce = QString::fromLatin1(Crypto::randomBytes(16).toHex());
+        socket->setProperty("nonce", nonce);
+        socket->write(QJsonDocument(QJsonObject{{"type", "challenge"}, {"nonce", nonce}})
+                          .toJson(QJsonDocument::Compact) + '\n');
+        QTimer::singleShot(10000, socket, [socket] {   // chi non si presenta entro 10 s viene scollegato
+            if (!socket->property("authed").toBool()) socket->abort();
+        });
     }
     updateKitchenPill();
 }
 
+QString CashWindow::kitchenCodePath() const {
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/accounts";
+    QDir().mkpath(dir);
+    return dir + "/" + m_session.uid + ".kitchen";
+}
+
+bool CashWindow::loadKitchenCode() {
+    kitchenCode = QString::fromUtf8(DataStore::read(kitchenCodePath())).trimmed();
+    if (!kitchenCode.isEmpty()) return false;
+    const QByteArray r = Crypto::randomBytes(4);
+    quint32 n = 0;
+    for (uchar b : r) n = (n << 8) | b;
+    kitchenCode = QString("%1").arg(n % 1000000, 6, 10, QChar('0'));
+    saveKitchenCode();
+    return true;
+}
+
+void CashWindow::saveKitchenCode() const {
+    DataStore::write(kitchenCodePath(), kitchenCode.toUtf8());
+}
+
+void CashWindow::denyKitchen(QTcpSocket *socket, const QString &reason) {
+    socket->write(QJsonDocument(QJsonObject{{"type", "denied"}, {"reason", reason}})
+                      .toJson(QJsonDocument::Compact) + '\n');
+    socket->flush();
+    socket->disconnectFromHost();
+}
+
+void CashWindow::authenticateKitchen(QTcpSocket *socket, const QJsonObject &hello) {
+    const QString ip = socket->peerAddress().toString();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    auto &fails = authFailures[ip];
+    fails.removeIf([now](qint64 t) { return now - t > 10 * 60 * 1000; });
+    if (fails.size() >= 5) {   // troppi tentativi: pausa di 10 minuti per questo indirizzo
+        denyKitchen(socket, "locked");
+        return;
+    }
+    const QString expected = Net::proof(kitchenCode, socket->property("nonce").toString());
+    const QString got = hello["proof"].toString();
+    if (got.isEmpty() || got != expected) {
+        fails << now;
+        showMessage(QString("Tentativo di collegamento alla cucina con codice errato da %1").arg(ip), "warning");
+        denyKitchen(socket, "wrong");
+        return;
+    }
+    fails.clear();
+    socket->setProperty("authed", true);
+    socket->setProperty("station", hello["station"].toString());
+    socket->setProperty("host", hello["host"].toString());
+    kitchens.append(socket);
+    socket->write(snapshotMessage());
+    updateKitchenPill();
+}
+
+void CashWindow::openKitchenCode() {
+    QDialog d(this);
+    d.setWindowTitle("Codice cucina");
+    d.setMinimumWidth(460);
+    auto *v = new QVBoxLayout(&d);
+    v->setContentsMargins(24, 22, 24, 20);
+    v->setSpacing(10);
+    auto *title = new QLabel("Codice di accesso alla cucina");
+    title->setProperty("role", "h1");
+    auto *sub = new QLabel("Chi apre lo schermo cucina deve scrivere questo codice. Senza, la cassa non invia "
+                           "nessun ordine, anche se il computer è sulla stessa rete. Comunicalo solo a chi "
+                           "lavora in cucina.");
+    sub->setProperty("role", "muted");
+    sub->setWordWrap(true);
+    auto *codeLabel = new QLabel(kitchenCode);
+    codeLabel->setAlignment(Qt::AlignCenter);
+    codeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    codeLabel->setStyleSheet("font-size: 40px; font-weight: 700; letter-spacing: 6px; padding: 10px;");
+    auto *change = new QPushButton("Scegli un altro codice…");
+    auto *close = new QPushButton("Chiudi");
+    close->setProperty("variant", "primary");
+    auto *row = new QHBoxLayout;
+    row->addWidget(change);
+    row->addStretch();
+    row->addWidget(close);
+    v->addWidget(title);
+    v->addWidget(sub);
+    v->addWidget(codeLabel);
+    v->addLayout(row);
+    connect(close, &QPushButton::clicked, &d, &QDialog::accept);
+    connect(change, &QPushButton::clicked, &d, [&] {
+        bool ok = false;
+        const QString text = QInputDialog::getText(&d, "Nuovo codice",
+                                                   "Scrivi il nuovo codice (almeno 4 tra lettere e numeri).\n"
+                                                   "Gli schermi cucina già collegati dovranno rientrare con il nuovo codice.",
+                                                   QLineEdit::Normal, QString(), &ok).trimmed().toUpper();
+        if (!ok) return;
+        if (text.size() < 4) {
+            QMessageBox::warning(&d, "Codice troppo corto", "Servono almeno 4 caratteri.");
+            return;
+        }
+        kitchenCode = text;
+        saveKitchenCode();
+        codeLabel->setText(kitchenCode);
+        const auto current = kitchens;
+        for (auto *s : current) s->abort();   // il vecchio codice non vale più
+    });
+    d.exec();
+}
+
 void CashWindow::handleKitchenMessage(QTcpSocket *socket, const QJsonObject &message) {
     const QString type = message["type"].toString();
+    if (!socket->property("authed").toBool()) {   // prima del codice si accetta solo "hello" con la prova
+        if (type == "hello") authenticateKitchen(socket, message);
+        return;
+    }
     if (type == "ping") return;
     if (type == "hello") {
         socket->setProperty("station", message["station"].toString());
