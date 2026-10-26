@@ -22,6 +22,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
+          setup-python: "false"
           cache: true
 
       - name: Compila e prepara la cartella con le librerie
