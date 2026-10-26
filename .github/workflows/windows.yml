@@ -19,9 +19,14 @@ jobs:
         shell: bash
         run: |
           python -m pip install aqtinstall
-          python -m aqt list-qt windows desktop | tail -n 5
-          python -m aqt install-qt windows desktop 6.11.2 win64_msvc2022_64 -O C:/Qt
-          echo "QT_ROOT_DIR=C:\\Qt\\6.11.2\\msvc2022_64" >> "$GITHUB_ENV"
+          python -m aqt list-qt windows desktop --arch 6.11.3
+          for v in 6.11.3 6.11.1; do
+            if python -m aqt install-qt windows desktop $v win64_msvc2022_64 -O C:/Qt; then
+              echo "QT_ROOT_DIR=C:\\Qt\\$v\\msvc2022_64" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          exit 1
 
       - name: Compila e prepara la cartella con le librerie
         shell: cmd
