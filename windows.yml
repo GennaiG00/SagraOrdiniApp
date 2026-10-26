@@ -1,0 +1,43 @@
+# Crea l'installer Windows (SagraOrdini-Setup.exe) su un Windows virtuale di GitHub.
+# Si avvia da solo a ogni caricamento, oppure a mano dalla scheda "Actions" -> "Installer Windows" -> "Run workflow".
+name: Installer Windows
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installa Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.2"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Compila e prepara la cartella con le librerie
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          set QT_DIR=%QT_ROOT_DIR%
+          call scripts\crea_pacchetto_windows.bat
+
+      - name: Crea l'installer con Inno Setup
+        shell: cmd
+        run: |
+          iscc scripts\installer_windows.iss
+
+      - name: Salva i file creati
+        uses: actions/upload-artifact@v4
+        with:
+          name: SagraOrdini-Windows
+          path: |
+            dist/SagraOrdini-Setup.exe
+            dist/SagraOrdini
