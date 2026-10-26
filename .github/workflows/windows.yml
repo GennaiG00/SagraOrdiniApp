@@ -1,5 +1,3 @@
-# Crea l'installer Windows (SagraOrdini-Setup.exe) su un Windows virtuale di GitHub.
-# Si avvia da solo a ogni caricamento, oppure a mano dalla scheda "Actions" -> "Installer Windows" -> "Run workflow".
 name: Installer Windows
 
 on:
@@ -12,35 +10,39 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # Qt della serie 6.8 (LTS): la serie 6.11 non è leggibile da aqt
       - name: Installa Qt
         shell: bash
         run: |
           python -m pip install aqtinstall
-          for base in https://mirrors.ocf.berkeley.edu/qt https://qt.mirror.constant.com https://ftp.fau.de/qtproject https://download.qt.io; do
-            for v in 6.11.2 6.11.3 6.11.1; do
-              echo "=== provo $v da $base"
-              if python -m aqt install-qt windows desktop $v win64_msvc2022_64 -O C:/Qt -b $base; then
-                echo "QT_ROOT_DIR=C:\\Qt\\$v\\msvc2022_64" >> "$GITHUB_ENV"
-                exit 0
-              fi
-            done
+          for v in 6.8.3 6.8.2 6.9.3 6.10.3; do
+            echo "=== provo Qt $v"
+            if python -m aqt install-qt windows desktop $v win64_msvc2022_64 -O C:/Qt; then
+              echo "QT_DIR=C:\\Qt\\$v\\msvc2022_64" >> "$GITHUB_ENV"
+              exit 0
+            fi
           done
           exit 1
 
+      - name: Prepara il compilatore Visual Studio
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: Compila e prepara la cartella con le librerie
         shell: cmd
-        run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          set QT_DIR=%QT_ROOT_DIR%
-          call scripts\crea_pacchetto_windows.bat
+        run: scripts\crea_pacchetto_windows.bat
 
-      - name: Crea l'installer con Inno Setup
+      - name: Installa Inno Setup
         shell: cmd
-        run: |
-          iscc scripts\installer_windows.iss
+        run: choco install innosetup -y --no-progress
+
+      - name: Crea l'installer
+        shell: cmd
+        run: '"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" scripts\installer_windows.iss'
 
       - name: Salva i file creati
         uses: actions/upload-artifact@v4
