@@ -19,12 +19,14 @@ jobs:
         shell: bash
         run: |
           python -m pip install aqtinstall
-          python -m aqt list-qt windows desktop --arch 6.11.3
-          for v in 6.11.3 6.11.1; do
-            if python -m aqt install-qt windows desktop $v win64_msvc2022_64 -O C:/Qt; then
-              echo "QT_ROOT_DIR=C:\\Qt\\$v\\msvc2022_64" >> "$GITHUB_ENV"
-              exit 0
-            fi
+          for base in https://mirrors.ocf.berkeley.edu/qt https://qt.mirror.constant.com https://ftp.fau.de/qtproject https://download.qt.io; do
+            for v in 6.11.2 6.11.3 6.11.1; do
+              echo "=== provo $v da $base"
+              if python -m aqt install-qt windows desktop $v win64_msvc2022_64 -O C:/Qt -b $base; then
+                echo "QT_ROOT_DIR=C:\\Qt\\$v\\msvc2022_64" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            done
           done
           exit 1
 
