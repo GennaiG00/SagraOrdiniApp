@@ -16,14 +16,12 @@ jobs:
           python-version: "3.12"
 
       - name: Installa Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.11.2"
-          host: windows
-          target: desktop
-          arch: win64_msvc2022_64
-          setup-python: "false"
-          cache: true
+        shell: bash
+        run: |
+          python -m pip install aqtinstall
+          python -m aqt list-qt windows desktop | tail -n 5
+          python -m aqt install-qt windows desktop 6.11.2 win64_msvc2022_64 -O C:/Qt
+          echo "QT_ROOT_DIR=C:\\Qt\\6.11.2\\msvc2022_64" >> "$GITHUB_ENV"
 
       - name: Compila e prepara la cartella con le librerie
         shell: cmd
