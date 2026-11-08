@@ -38,6 +38,10 @@ set(SOURCES
         crypto.cpp
         account.h
         account.cpp
+        qrorder.h
+        qrorder.cpp
+        third_party/qrcodegen/qrcodegen.hpp
+        third_party/qrcodegen/qrcodegen.cpp
 )
 
 # ---------------------------------------------------------------------------

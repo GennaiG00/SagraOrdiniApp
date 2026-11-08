@@ -2,6 +2,7 @@
 #include "archivedialog.h"
 #include "crypto.h"
 #include "menueditordialog.h"
+#include "qrorder.h"
 #include "theme.h"
 #include "uiwidgets.h"
 
@@ -18,7 +19,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileDialog>
 #include <QFormLayout>
+#include <QPixmap>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -34,9 +37,10 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkInterface>
-#include <QPrintDialog>
+#include <QMarginsF>
+#include <QPageLayout>
+#include <QPageSize>
 #include <QPrinter>
-#include <QPrinterInfo>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSaveFile>
@@ -109,14 +113,6 @@ CashWindow::CashWindow(const Session &session, QWidget *parent)
     : QMainWindow(parent), m_isAdmin(true), m_session(session) {
     setWindowTitle(QString("Sagra Ordini — Cassa · %1").arg(m_session.displayName));
 
-    // Dalla v0.6 si stampa subito sulla stampante scelta una volta sola
-    {
-        QSettings pc(AppInfo::Org, AppInfo::App);
-        if (!pc.value("print/migratedV6").toBool()) {
-            if (pc.value("print/mode").toString() == "dialog") pc.setValue("print/mode", "direct");
-            pc.setValue("print/migratedV6", true);
-        }
-    }
     resize(1280, 800);
 
     buildUi();
@@ -151,13 +147,6 @@ void CashWindow::buildUi() {
     auto *ipLabel = new QLabel(QString("IP cassa: %1").arg(localAddresses().join("  ·  ")));
     ipLabel->setToolTip("Indirizzo da inserire in cucina se non trova la cassa da sola");
     statusBar()->addPermanentWidget(ipLabel);
-    printerBtn = new QPushButton;
-    printerBtn->setProperty("variant", "ghost");
-    printerBtn->setCursor(Qt::PointingHandCursor);
-    printerBtn->setToolTip("Clicca per cambiare la stampante degli scontrini");
-    connect(printerBtn, &QPushButton::clicked, this, [this] { choosePrinter(); });
-    statusBar()->addPermanentWidget(printerBtn);
-    updatePrinterLabel();
     statusBar()->setSizeGripEnabled(false);
 
     statusTimer.setSingleShot(true);
@@ -171,6 +160,8 @@ void CashWindow::buildUi() {
     // Scorciatoie da tastiera
     auto *confirmShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), this);
     connect(confirmShortcut, &QShortcut::activated, this, &CashWindow::confirm);
+    auto *scanShortcut = new QShortcut(QKeySequence(Qt::Key_F2), this);
+    connect(scanShortcut, &QShortcut::activated, this, &CashWindow::openScanOrder);
 }
 
 QWidget *CashWindow::buildTopBar() {
@@ -237,10 +228,12 @@ QWidget *CashWindow::buildTopBar() {
     m->addSeparator();
     addItem("Cambia archivio…", &CashWindow::openArchiveDialog);
     addItem("Modifica menu in tabella (avanzato)…", &CashWindow::openMenuEditor);
-    addItem("Impostazioni stampa…", &CashWindow::openPrintSettings);
+    addItem("Intestazione scontrino…", &CashWindow::openPrintSettings);
     addItem("Storico giornate…", &CashWindow::openHistory);
     addItem("Collegamento cucine…", &CashWindow::showConnectionInfo);
     addItem("Codice cucina…", &CashWindow::openKitchenCode);
+    addItem("QR per i clienti (ordine dal telefono)…", &CashWindow::openCustomerQr);
+    addItem("Leggi QR del cliente…", &CashWindow::openScanOrder);
     // Aspetto: tema professionale o caldo
     auto *looks = m->addMenu("Aspetto");
     auto *proAct = looks->addAction("Professionale");
@@ -371,6 +364,13 @@ QWidget *CashWindow::buildCashPage() {
     });
     c->addWidget(noteEdit);
 
+    auto *scanBtn = new QPushButton(QString::fromUtf8("📷  Leggi QR del cliente  (F2)"));
+    scanBtn->setProperty("variant", "ghost");
+    scanBtn->setCursor(Qt::PointingHandCursor);
+    scanBtn->setToolTip("Passa sul lettore il QR che il cliente ha sul telefono: l'ordine si compila da solo");
+    connect(scanBtn, &QPushButton::clicked, this, &CashWindow::openScanOrder);
+    c->addWidget(scanBtn);
+
     auto *totalRow = new QHBoxLayout;
     auto *totalCaption = new QLabel("Totale");
     totalCaption->setProperty("role", "h2");
@@ -387,11 +387,11 @@ QWidget *CashWindow::buildCashPage() {
     clearBtn->setProperty("variant", "ghost");
     clearBtn->setMinimumHeight(64);
     clearBtn->setCursor(Qt::PointingHandCursor);
-    confirmBtn = new QPushButton("Conferma ordine");
+    confirmBtn = new QPushButton("Conferma e stampa");
     confirmBtn->setProperty("variant", "success");
     confirmBtn->setMinimumHeight(64);
     confirmBtn->setCursor(Qt::PointingHandCursor);
-    confirmBtn->setToolTip("Invia l'ordine in cucina e stampa lo scontrino (Ctrl+Invio)");
+    confirmBtn->setToolTip("Invia l'ordine in cucina e crea il PDF dello scontrino (Ctrl+Invio)");
     btnRow->addWidget(clearBtn);
     btnRow->addWidget(confirmBtn, 1);
     c->addLayout(btnRow);
@@ -614,15 +614,15 @@ void CashWindow::updateTileCounts() {
     }
 }
 
-void CashWindow::addToCart(const Product &p) {
+void CashWindow::addToCart(const Product &p, int qty) {
     for (auto &l : cart) {
         if (l.name == p.name && l.area == p.area && qFuzzyCompare(l.price + 1.0, p.price + 1.0)) {
-            ++l.qty;
+            l.qty += qty;
             updateCart();
             return;
         }
     }
-    cart.append(Model::lineFromProduct(p));
+    cart.append(Model::lineFromProduct(p, qty));
     updateCart();
 }
 
@@ -724,8 +724,7 @@ void CashWindow::confirm() {
     o.created = QDateTime::currentDateTime();
     orders.append(o);
 
-    // Prima salva e invia in cucina, poi stampa: la cucina riceve subito l'ordine
-    // anche se la finestra di stampa resta aperta.
+    // Prima salva e invia in cucina, poi crea il PDF: la cucina riceve subito l'ordine.
     saveOrders();
     broadcast();
 
@@ -870,8 +869,7 @@ void CashWindow::cancelSelected() {
 void CashWindow::reprintSelected() {
     const Order *o = findOrder(selectedOrderNumber());
     if (!o) return;
-    QSettings pc(AppInfo::Org, AppInfo::App);
-    printReceipt(*o, pc.value("print/mode", "direct").toString() == "none");
+    printReceipt(*o);
 }
 
 void CashWindow::ordersChanged() {
@@ -910,159 +908,76 @@ QString CashWindow::receiptHtml(const Order &o) const {
     return h;
 }
 
-// La stampante è un'impostazione di questo PC (vale per tutti gli archivi);
-// intestazione e piè di pagina dello scontrino sono dell'archivio.
-QString CashWindow::choosePrinter() {
-    const QStringList names = QPrinterInfo::availablePrinterNames();
-    if (names.isEmpty()) {
-        QMessageBox::warning(this, "Stampante",
-                             "Nessuna stampante installata su questo computer.\n"
-                             "Aggiungila nelle Impostazioni di sistema del Mac e riprova.");
-        return QString();
+// "Stampa" = si crea il PDF dello scontrino in <archivio>/Scontrini/<data>/ e lo si apre.
+// Non c'è nessuna gestione di stampanti: se serve, si stampa dal programma che apre il PDF.
+void CashWindow::printReceipt(const Order &o, bool openAfter) {
+    if (getProjectPath().isEmpty()) {
+        showMessage("Scegli prima un archivio: lo scontrino va salvato lì", "warning");
+        return;
     }
-    QSettings pc(AppInfo::Org, AppInfo::App);
-    QDialog d(this);
-    d.setWindowTitle("Stampante degli scontrini");
-    d.setMinimumWidth(460);
-    auto *v = new QVBoxLayout(&d);
-    v->setContentsMargins(24, 22, 24, 20);
-    v->setSpacing(10);
-    auto *title = new QLabel("Su quale stampante escono gli scontrini?");
-    title->setProperty("role", "h1");
-    auto *sub = new QLabel("La scelta viene ricordata: da ora in poi \"Conferma ordine\" stampa subito, senza "
-                           "finestre. Puoi cambiarla quando vuoi cliccando la stampante in basso a destra.");
-    sub->setProperty("role", "muted");
-    sub->setWordWrap(true);
-    auto *combo = new QComboBox;
-    combo->addItems(names);
-    const QString current = pc.value("print/printer", QPrinterInfo::defaultPrinterName()).toString();
-    combo->setCurrentIndex(qMax(0, combo->findText(current)));
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText("Usa questa stampante");
-    buttons->button(QDialogButtonBox::Ok)->setProperty("variant", "primary");
-    v->addWidget(title);
-    v->addWidget(sub);
-    v->addWidget(combo);
-    v->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-    if (d.exec() != QDialog::Accepted) return QString();
+    const QDateTime when = o.created.isValid() ? o.created : QDateTime::currentDateTime();
+    const QString dir = QString("%1/Scontrini/%2").arg(getProjectPath(), when.toString("yyyy-MM-dd"));
+    QDir().mkpath(dir);
+    const QString file = QString("%1/Ordine_%2.pdf").arg(dir).arg(o.number, 4, 10, QChar('0'));
 
-    pc.setValue("print/printer", combo->currentText());
-    pc.setValue("print/mode", "direct");
-    updatePrinterLabel();
-    return combo->currentText();
-}
-
-void CashWindow::updatePrinterLabel() {
-    if (!printerBtn) return;
-    QSettings pc(AppInfo::Org, AppInfo::App);
-    const QString mode = pc.value("print/mode", "direct").toString();
-    const QString name = pc.value("print/printer").toString();
-    if (mode == "none") printerBtn->setText(QString::fromUtf8("🖨  Scontrino disattivato"));
-    else if (mode == "dialog") printerBtn->setText(QString::fromUtf8("🖨  Chiedi ogni volta"));
-    else printerBtn->setText(name.isEmpty() ? QString::fromUtf8("🖨  Scegli stampante")
-                                            : QString::fromUtf8("🖨  %1").arg(name));
-}
-
-void CashWindow::printReceipt(const Order &o, bool forceDialog) {
-    QSettings pc(AppInfo::Org, AppInfo::App);
-    const QString mode = pc.value("print/mode", "direct").toString();
-    if (mode == "none" && !forceDialog) return;
-
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setCopyCount(qMax(1, pc.value("print/copies", 1).toInt()));
-
-    if (mode == "dialog" || forceDialog) {
-        QPrintDialog dialog(&printer, this);
-        dialog.setWindowTitle(QString("Stampa scontrino — ordine n° %1").arg(o.number));
-        if (dialog.exec() != QDialog::Accepted) return;
-    } else {
-        QString name = pc.value("print/printer").toString();
-        // prima volta, o stampante scollegata/rinominata: la si sceglie una volta e basta
-        if (name.isEmpty() || QPrinterInfo::printerInfo(name).isNull()) name = choosePrinter();
-        if (name.isEmpty()) return;
-        printer.setPrinterName(name);
-        if (!printer.isValid()) {
-            showMessage(QString("Stampante \"%1\" non disponibile: clicca la stampante in basso a destra").arg(name),
-                        "warning");
-            return;
-        }
-    }
-
+    QPrinter pdf(QPrinter::HighResolution);
+    pdf.setOutputFormat(QPrinter::PdfFormat);
+    pdf.setOutputFileName(file);
+    pdf.setPageSize(QPageSize(QPageSize::A6));
+    pdf.setPageMargins(QMarginsF(6, 6, 6, 6), QPageLayout::Millimeter);
     QTextDocument doc;
     doc.setHtml(receiptHtml(o));
-    doc.print(&printer);
+    doc.print(&pdf);
+
+    const bool autoOpen = ArchiveSettings(getHiddenDataPath()).value("print/openPdf", true).toBool();
+    if (openAfter && autoOpen) QDesktopServices::openUrl(QUrl::fromLocalFile(file));
 }
 
+// Intestazione e piè di pagina dello scontrino (propri di ogni archivio)
 void CashWindow::openPrintSettings() {
-    QSettings pc(AppInfo::Org, AppInfo::App);
     ArchiveSettings s(getHiddenDataPath());
 
     QDialog d(this);
-    d.setWindowTitle("Impostazioni stampa");
+    d.setWindowTitle("Scontrino");
     d.setMinimumWidth(520);
     auto *form = new QFormLayout(&d);
     form->setContentsMargins(24, 24, 24, 24);
     form->setSpacing(14);
 
-    auto *mode = new QComboBox;
-    mode->addItem("Stampa subito sulla stampante scelta", "direct");
-    mode->addItem("Chiedi ogni volta (finestra di stampa)", "dialog");
-    mode->addItem("Non stampare lo scontrino", "none");
-    mode->setCurrentIndex(qMax(0, mode->findData(pc.value("print/mode", "direct").toString())));
-
-    auto *printer = new QComboBox;
-    const QStringList names = QPrinterInfo::availablePrinterNames();
-    if (names.isEmpty()) {
-        printer->addItem("(nessuna stampante trovata)");
-    } else {
-        printer->addItems(names);
-        const QString current = pc.value("print/printer", QPrinterInfo::defaultPrinterName()).toString();
-        printer->setCurrentIndex(qMax(0, printer->findText(current)));
-    }
-
     auto *header = new QLineEdit(s.value("print/header", "Sagra").toString());
     header->setPlaceholderText("es. Sagra della Bistecca 2026");
     auto *footer = new QLineEdit(s.value("print/footer", "Grazie e buon appetito!").toString());
-    auto *copies = new QSpinBox;
-    copies->setRange(1, 3);
-    copies->setValue(pc.value("print/copies", 1).toInt());
+    auto *openPdf = new QCheckBox("Apri il PDF dopo ogni ordine");
+    openPdf->setChecked(s.value("print/openPdf", true).toBool());
+    auto *hint = new QLabel("Ogni ordine confermato crea un PDF nella cartella Scontrini dell'archivio.");
+    hint->setProperty("role", "muted");
+    hint->setWordWrap(true);
 
-    form->addRow("Scontrino:", mode);
-    form->addRow("Stampante:", printer);
-    form->addRow("Copie:", copies);
     form->addRow("Intestazione:", header);
     form->addRow("Piè di pagina:", footer);
-
-    auto updateEnabled = [=] { printer->setEnabled(mode->currentData().toString() == "direct" && !names.isEmpty()); };
-    connect(mode, &QComboBox::currentIndexChanged, &d, updateEnabled);
-    updateEnabled();
+    form->addRow(openPdf);
+    form->addRow(hint);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    auto *test = buttons->addButton("Stampa di prova", QDialogButtonBox::ActionRole);
+    auto *test = buttons->addButton("Scontrino di prova", QDialogButtonBox::ActionRole);
     form->addRow(buttons);
 
     auto store = [&] {
-        pc.setValue("print/mode", mode->currentData().toString());
-        if (!names.isEmpty()) pc.setValue("print/printer", printer->currentText());
-        pc.setValue("print/copies", copies->value());
-        pc.sync();
         s.setValue("print/header", header->text().trimmed());
         s.setValue("print/footer", footer->text().trimmed());
+        s.setValue("print/openPdf", openPdf->isChecked());
         s.sync();
-        updatePrinterLabel();
     };
     connect(test, &QPushButton::clicked, &d, [&] {
         store();
         Order demo;
-        demo.number = 99;
+        demo.number = 9999;
         demo.created = QDateTime::currentDateTime();
-        demo.note = "Prova di stampa";
+        demo.note = "Prova";
         Product a{"Piatto di esempio", 7.5, "Cucina", {}};
         Product b{"Bibita", 2.0, "Bar", {}};
         demo.lines << Model::lineFromProduct(a, 2) << Model::lineFromProduct(b, 1);
-        printReceipt(demo, mode->currentData().toString() == "none");
+        printReceipt(demo);
     });
     connect(buttons, &QDialogButtonBox::accepted, &d, [&] { store(); d.accept(); });
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
@@ -1538,6 +1453,168 @@ void CashWindow::closeCash() {
                               QString("Non è stato possibile salvare il PDF in:\n%1\nVerifica i permessi della cartella.")
                                   .arg(pdfPath));
     }
+}
+
+// ===========================================================================
+// Ordini dai clienti con il QR
+// ===========================================================================
+// 1) openCustomerQr: QR del menu → apre la pagina web sul telefono del cliente (dati mobili)
+// 2) il cliente compila nome, numero e piatti; la pagina mostra il QR dell'ordine
+// 3) openScanOrder: il lettore USB legge quel QR e il carrello si riempie
+void CashWindow::openCustomerQr() {
+    if (menu.isEmpty()) {
+        QMessageBox::information(this, "QR per i clienti", "Il menu è vuoto: aggiungi prima i piatti.");
+        return;
+    }
+    QSettings pc(AppInfo::Org, AppInfo::App);
+    const QString placeholder = "https://TUOUTENTE.github.io/sagra-ordina/";
+
+    QDialog d(this);
+    d.setWindowTitle("QR per i clienti");
+    d.setMinimumWidth(520);
+    auto *v = new QVBoxLayout(&d);
+    v->setContentsMargins(24, 22, 24, 20);
+    v->setSpacing(10);
+    auto *title = new QLabel("Il cliente ordina dal telefono");
+    title->setProperty("role", "h1");
+    auto *sub = new QLabel("Mostra questo QR a chi è in coda (a schermo o stampato). Dal telefono apre il menu: "
+                           "il cliente scrive nome e numero, sceglie i piatti e ottiene un QR da farti leggere. "
+                           "Funziona anche con i dati mobili.");
+    sub->setProperty("role", "muted");
+    sub->setWordWrap(true);
+
+    auto *urlEdit = new QLineEdit(pc.value("order/pageUrl", placeholder).toString());
+    urlEdit->setPlaceholderText(placeholder);
+    auto *urlHint = new QLabel("Indirizzo della pagina web (vedi webapp/LEGGIMI.md)");
+    urlHint->setProperty("role", "muted");
+
+    auto *image = new QLabel;
+    image->setAlignment(Qt::AlignCenter);
+    image->setMinimumSize(380, 380);
+    auto *info = new QLabel;
+    info->setProperty("role", "muted");
+    info->setWordWrap(true);
+    info->setAlignment(Qt::AlignCenter);
+
+    auto *save = new QPushButton("Salva come immagine…");
+    auto *close = new QPushButton("Chiudi");
+    close->setProperty("variant", "primary");
+    auto *row = new QHBoxLayout;
+    row->addWidget(save);
+    row->addStretch();
+    row->addWidget(close);
+
+    v->addWidget(title);
+    v->addWidget(sub);
+    v->addWidget(urlHint);
+    v->addWidget(urlEdit);
+    v->addWidget(image, 1);
+    v->addWidget(info);
+    v->addLayout(row);
+
+    QImage qr;
+    auto refresh = [&] {
+        QString base = urlEdit->text().trimmed();
+        if (base.isEmpty()) base = placeholder;
+        const QString header = ArchiveSettings(getHiddenDataPath()).value("print/header", "Sagra").toString();
+        const QString url = base + "#" + QrOrder::menuPayload(menu, header);
+        qr = QrOrder::qrImage(url, 5, 3);
+        save->setEnabled(!qr.isNull());
+        if (qr.isNull()) {
+            image->setPixmap(QPixmap());
+            image->setText("Il menu è troppo lungo per un solo QR.\nAccorcia i nomi o togli qualche piatto.");
+            info->clear();
+            return;
+        }
+        image->setPixmap(QPixmap::fromImage(qr).scaled(380, 380, Qt::KeepAspectRatio, Qt::FastTransformation));
+        info->setText(base.contains("TUOUTENTE")
+                          ? "⚠ L'indirizzo è ancora quello di esempio: scrivi qui sopra quello della tua pagina."
+                          : QString("%1 piatti nel menu. Se cambi il menu, rigenera e ristampa il QR.").arg(menu.size()));
+    };
+    connect(urlEdit, &QLineEdit::textChanged, &d, refresh);
+    refresh();
+
+    connect(save, &QPushButton::clicked, &d, [&] {
+        const QString path = QFileDialog::getSaveFileName(&d, "Salva il QR", "QR_ordina.png", "Immagine PNG (*.png)");
+        if (!path.isEmpty() && !qr.isNull()) {
+            const int factor = qMax(1, 1200 / qMax(1, qr.width()));
+            qr.scaled(qr.size() * factor, Qt::KeepAspectRatio, Qt::FastTransformation).save(path, "PNG");
+        }
+    });
+    connect(close, &QPushButton::clicked, &d, &QDialog::accept);
+    d.exec();
+    pc.setValue("order/pageUrl", urlEdit->text().trimmed());
+}
+
+void CashWindow::openScanOrder() {
+    QDialog d(this);
+    d.setWindowTitle("QR del cliente");
+    d.setMinimumWidth(440);
+    auto *v = new QVBoxLayout(&d);
+    v->setContentsMargins(24, 22, 24, 20);
+    v->setSpacing(10);
+    auto *title = new QLabel(QString::fromUtf8("📷  Passa il QR sul lettore"));
+    title->setProperty("role", "h1");
+    auto *sub = new QLabel("Fai leggere al lettore USB il QR che il cliente ha sul telefono. "
+                           "L'ordine si compila da solo e puoi ancora modificarlo prima di confermare.");
+    sub->setProperty("role", "muted");
+    sub->setWordWrap(true);
+    auto *edit = new QLineEdit;
+    edit->setPlaceholderText("In attesa del lettore…");
+    auto *status = new QLabel;
+    status->setWordWrap(true);
+    auto *cancel = new QPushButton("Annulla");
+    v->addWidget(title);
+    v->addWidget(sub);
+    v->addWidget(edit);
+    v->addWidget(status);
+    v->addWidget(cancel, 0, Qt::AlignRight);
+    connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
+
+    // Alcuni lettori non premono Invio alla fine: si elabora anche dopo mezzo secondo di pausa
+    QTimer idle;
+    idle.setSingleShot(true);
+    idle.setInterval(600);
+
+    auto process = [&] {
+        const QString text = edit->text().trimmed();
+        if (text.isEmpty()) return;
+        QrOrder::Scanned s;
+        QString error;
+        if (!QrOrder::parseOrder(text, menu, &s, &error)) {
+            if (QrOrder::looksLikeOrder(text) || text.size() > 12) {
+                status->setStyleSheet("color: #B42318;");
+                status->setText(error);
+                edit->clear();
+            }
+            return;
+        }
+        QStringList skipped;
+        int added = 0;
+        for (const auto &it : s.items) {
+            const Product &p = menu[it.first];
+            if (!p.available) {
+                skipped << p.name;
+                continue;
+            }
+            addToCart(p, it.second);
+            added += it.second;
+        }
+        QString who = s.name;
+        if (!s.number.isEmpty()) who += (who.isEmpty() ? "" : " · ") + QString("n. %1").arg(s.number);
+        if (!who.isEmpty()) noteEdit->setText(noteEdit->text().isEmpty() ? who : noteEdit->text() + " · " + who);
+        showMessage(QString("Ordine di %1 caricato: %2 porzioni").arg(s.name.isEmpty() ? "un cliente" : s.name).arg(added),
+                    "important");
+        if (!skipped.isEmpty())
+            QMessageBox::warning(this, "Piatti esauriti",
+                                 "Questi piatti sono esauriti e non sono stati aggiunti:\n• " + skipped.join("\n• "));
+        d.accept();
+    };
+    connect(edit, &QLineEdit::returnPressed, &d, process);
+    connect(edit, &QLineEdit::textChanged, &d, [&] { idle.start(); });
+    connect(&idle, &QTimer::timeout, &d, process);
+    edit->setFocus();
+    d.exec();
 }
 
 // ===========================================================================

@@ -76,7 +76,6 @@ private:
     QFrame *editBar = nullptr;
     QLabel *editAreaLabel = nullptr;
     QFrame *cartCard = nullptr;
-    QPushButton *printerBtn = nullptr;
     QGridLayout *grid = nullptr;
     int gridColumns = 0;
     QList<ProductTile *> tiles;
@@ -119,7 +118,7 @@ private:
     int columnsForWidth() const;
     void updateTileCounts();
     void updateCart();
-    void addToCart(const Product &p);
+    void addToCart(const Product &p, int qty = 1);
     void changeQty(int index, int delta);
     void clearCart();
 
@@ -146,18 +145,18 @@ private:
     void reprintSelected();
 
     // stampa e impostazioni
-    void printReceipt(const Order &o, bool forceDialog = false);
+    void printReceipt(const Order &o, bool openAfter = true);
     QString receiptHtml(const Order &o) const;
     void openMenuEditor();
     void menuChanged();      // salva, aggiorna la cassa e avvisa le cucine
     void changeTheme(bool professional);
     void logout();
     void openPrintSettings();
-    QString choosePrinter();
-    void updatePrinterLabel();
     void openHistory();
     void showConnectionInfo();
     void openKitchenCode();
+    void openCustomerQr();     // QR del menu da mostrare ai clienti
+    void openScanOrder();      // lettura del QR dell'ordine con il lettore USB
     void showMessage(const QString &text, const QString &kind = QString());
 
     // archivio
