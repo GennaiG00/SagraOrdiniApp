@@ -15,10 +15,14 @@ QString Net::proof(const QString &code, const QString &nonce) {
 // ---------------------------------------------------------------------------
 // Order
 // ---------------------------------------------------------------------------
-double Order::total() const {
+double Order::subtotal() const {
     double t = 0.0;
     for (const auto &l : lines) t += l.total();
     return t;
+}
+
+double Order::total() const {
+    return qMax(0.0, subtotal() - discount);
 }
 
 int Order::itemCount() const {
@@ -139,6 +143,10 @@ QJsonObject orderToJson(const Order &o) {
     for (const auto &l : o.lines) lines.append(lineToJson(l));
     QJsonObject j{{"number", o.number}, {"state", o.state}, {"note", o.note}, {"lines", lines}};
     if (o.created.isValid()) j["created"] = o.created.toString(Qt::ISODate);
+    if (o.discount > 0) {
+        j["discount"] = o.discount;
+        j["discountLabel"] = o.discountLabel;
+    }
     return j;
 }
 
@@ -149,6 +157,8 @@ Order orderFromJson(const QJsonObject &j) {
     o.state = (state == "delivered" || state == "cancelled") ? state : QString("open");
     o.note = j["note"].toString();
     o.created = QDateTime::fromString(j["created"].toString(), Qt::ISODate);
+    o.discount = qMax(0.0, j["discount"].toDouble());
+    o.discountLabel = j["discountLabel"].toString();
 
     if (j.contains("lines")) {
         for (const auto &v : j["lines"].toArray()) o.lines.append(lineFromJson(v.toObject()));

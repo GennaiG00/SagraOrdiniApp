@@ -2,6 +2,7 @@
 #include "archivedialog.h"
 #include "crypto.h"
 #include "menueditordialog.h"
+#include "qrdecoder.h"
 #include "qrorder.h"
 #include "theme.h"
 #include "uiwidgets.h"
@@ -14,6 +15,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QElapsedTimer>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -22,6 +24,14 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QPixmap>
+#ifdef SAGRA_CAMERA
+#include <QCamera>
+#include <QMediaCaptureSession>
+#include <QMediaDevices>
+#include <QPermissions>
+#include <QVideoFrame>
+#include <QVideoSink>
+#endif
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -48,6 +58,8 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QSettings>
+#include <cmath>
+#include <QSignalBlocker>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -249,6 +261,8 @@ QWidget *CashWindow::buildTopBar() {
     m->addSeparator();
     addItem("Chiudi cassa (fine giornata)…", &CashWindow::closeCash);
     m->addSeparator();
+    addItem("Prova di carico: simula 2 giorni di sagra…", &CashWindow::runSimulation);
+    m->addSeparator();
     addItem("Esci (cambia utente)", &CashWindow::logout);
     menuBtn->setMenu(m);
     l->addWidget(menuBtn);
@@ -370,6 +384,52 @@ QWidget *CashWindow::buildCashPage() {
     scanBtn->setToolTip("Passa sul lettore il QR che il cliente ha sul telefono: l'ordine si compila da solo");
     connect(scanBtn, &QPushButton::clicked, this, &CashWindow::openScanOrder);
     c->addWidget(scanBtn);
+
+    // Sconto personalizzato: si imposta quanto, si spunta e viene applicato all'ordine
+    auto *discountRow = new QHBoxLayout;
+    discountRow->setSpacing(8);
+    discountCheck = new QCheckBox("Sconto");
+    discountCheck->setCursor(Qt::PointingHandCursor);
+    discountCheck->setToolTip("Spunta per applicare lo sconto a questo ordine");
+    discountValue = new QDoubleSpinBox;
+    discountValue->setDecimals(2);
+    discountValue->setMinimumWidth(90);
+    discountUnit = new QComboBox;
+    discountUnit->addItem("%", "pct");
+    discountUnit->addItem(QString::fromUtf8("€"), "eur");
+    {
+        QSettings pc(AppInfo::Org, AppInfo::App);   // si ricorda l'ultimo sconto usato
+        discountUnit->setCurrentIndex(pc.value("discount/unit", "pct").toString() == "eur" ? 1 : 0);
+    }
+    auto applyUnitRange = [this] {
+        const bool pct = discountUnit->currentData().toString() == "pct";
+        discountValue->setRange(0.0, pct ? 100.0 : 9999.0);
+        discountValue->setSingleStep(pct ? 5.0 : 1.0);
+        discountValue->setSuffix(pct ? " %" : QString::fromUtf8(" €"));
+    };
+    applyUnitRange();
+    discountValue->setValue(QSettings(AppInfo::Org, AppInfo::App).value("discount/value", 10.0).toDouble());
+    discountRow->addWidget(discountCheck);
+    discountRow->addStretch();
+    discountRow->addWidget(discountValue);
+    discountRow->addWidget(discountUnit);
+    c->addLayout(discountRow);
+    discountInfo = new QLabel;
+    discountInfo->setProperty("role", "muted");
+    discountInfo->setAlignment(Qt::AlignRight);
+    discountInfo->hide();
+    c->addWidget(discountInfo);
+    connect(discountUnit, &QComboBox::currentIndexChanged, this, [this, applyUnitRange] {
+        applyUnitRange();
+        QSettings(AppInfo::Org, AppInfo::App).setValue("discount/unit", discountUnit->currentData().toString());
+        updateCart();
+    });
+    connect(discountValue, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+        QSettings(AppInfo::Org, AppInfo::App).setValue("discount/value", v);
+        if (v > 0 && !discountCheck->isChecked()) discountCheck->setChecked(true);   // cambiare il valore lo attiva
+        else updateCart();
+    });
+    connect(discountCheck, &QCheckBox::toggled, this, [this] { updateCart(); });
 
     auto *totalRow = new QHBoxLayout;
     auto *totalCaption = new QLabel("Totale");
@@ -636,7 +696,28 @@ void CashWindow::changeQty(int index, int delta) {
 void CashWindow::clearCart() {
     cart.clear();
     noteEdit->clear();
+    resetDiscount();
     updateCart();
+}
+
+// Sconto in euro dell'ordine in corso (0 se non spuntato). Non supera mai il subtotale.
+double CashWindow::cartDiscount(double subtotal, QString *label) const {
+    if (!discountCheck || !discountCheck->isChecked() || subtotal <= 0) return 0.0;
+    const double v = discountValue->value();
+    if (v <= 0) return 0.0;
+    const bool pct = discountUnit->currentData().toString() == "pct";
+    double d = pct ? subtotal * v / 100.0 : v;
+    d = qMin(subtotal, std::round(d * 100.0) / 100.0);
+    if (label) *label = pct ? QString("Sconto %1%").arg(QLocale(QLocale::Italian).toString(v, 'g', 4))
+                            : QString("Sconto %1").arg(Model::euro(v));
+    return d;
+}
+
+// Dopo ogni ordine lo sconto si toglie: va rispuntato di proposito (il valore resta impostato)
+void CashWindow::resetDiscount() {
+    if (!discountCheck) return;
+    const QSignalBlocker block(discountCheck);
+    discountCheck->setChecked(false);
 }
 
 void CashWindow::updateCart() {
@@ -708,7 +789,16 @@ void CashWindow::updateCart() {
     }
 
     cartCount->setText(items == 1 ? QString("1 articolo") : QString("%1 articoli").arg(items));
-    totalLabel->setText(Model::euro(sum));
+    QString label;
+    const double discount = cartDiscount(sum, &label);
+    if (discount > 0) {
+        discountInfo->setText(QString::fromUtf8("Subtotale %1  ·  %2  −%3")
+                                  .arg(Model::euro(sum), label, Model::euro(discount)));
+        discountInfo->show();
+    } else {
+        discountInfo->hide();
+    }
+    totalLabel->setText(Model::euro(qMax(0.0, sum - discount)));
     confirmBtn->setEnabled(!cart.isEmpty());
     clearBtn->setEnabled(!cart.isEmpty() || !noteEdit->text().isEmpty());
     updateTileCounts();
@@ -722,6 +812,8 @@ void CashWindow::confirm() {
     o.lines = cart;
     o.note = noteEdit->text().trimmed();
     o.created = QDateTime::currentDateTime();
+    o.discount = cartDiscount(o.subtotal(), &o.discountLabel);
+    if (o.discount <= 0) o.discountLabel.clear();
     orders.append(o);
 
     // Prima salva e invia in cucina, poi crea il PDF: la cucina riceve subito l'ordine.
@@ -730,6 +822,7 @@ void CashWindow::confirm() {
 
     cart.clear();
     noteEdit->clear();
+    resetDiscount();
     updateCart();
     refreshOrdersTable();
 
@@ -900,6 +993,12 @@ QString CashWindow::receiptHtml(const Order &o) const {
                  .arg(l.qty).arg(l.name.toHtmlEscaped(), Model::euro(l.total()));
     }
     h += "</table><hr>";
+    if (o.discount > 0) {
+        h += QString("<table width='100%' style='font-size:11pt;'>"
+                     "<tr><td>Subtotale</td><td align='right'>%1</td></tr>"
+                     "<tr><td>%2</td><td align='right'>−%3</td></tr></table>")
+                 .arg(Model::euro(o.subtotal()), o.discountLabel.toHtmlEscaped(), Model::euro(o.discount));
+    }
     h += QString("<table width='100%'><tr><td style='font-size:15pt;'><b>TOTALE</b></td>"
                  "<td align='right' style='font-size:15pt;'><b>%1</b></td></tr></table>")
              .arg(Model::euro(o.total()));
@@ -1333,12 +1432,14 @@ void CashWindow::closeCash() {
     if (waiting > 0)
         question += QString("\n\nAttenzione: ci sono ancora %1 ordini non completati in cucina.").arg(waiting);
 
-    if (QMessageBox::question(this, "Chiusura cassa", question, QMessageBox::Yes | QMessageBox::No,
-                              QMessageBox::No) != QMessageBox::Yes)
-        return;
-    if (QMessageBox::warning(this, "Conferma definitiva", "Confermi la chiusura definitiva della giornata?",
-                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-        return;
+    if (!simSilent) {
+        if (QMessageBox::question(this, "Chiusura cassa", question, QMessageBox::Yes | QMessageBox::No,
+                                  QMessageBox::No) != QMessageBox::Yes)
+            return;
+        if (QMessageBox::warning(this, "Conferma definitiva", "Confermi la chiusura definitiva della giornata?",
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+    }
 
     QDir projectDir(getProjectPath());
     if (!projectDir.exists()) projectDir.mkpath(".");
@@ -1348,9 +1449,17 @@ void CashWindow::closeCash() {
     int cancelled = 0;
     QMap<QString, int> itemQuantities;
     QMap<QString, double> itemTotals;
+    double totalDiscounts = 0.0;
+    int discountedOrders = 0;
     for (const auto &o : orders) {
         if (o.state == "cancelled") { ++cancelled; continue; }
         ++totalOrders;
+        const double d = o.subtotal() - o.total();   // sconto effettivo (mai oltre il subtotale)
+        if (d > 0) {
+            totalDiscounts += d;
+            grandTotal -= d;
+            ++discountedOrders;
+        }
         for (const auto &l : o.lines) {
             itemQuantities[l.name] += l.qty;
             itemTotals[l.name] += l.total();
@@ -1358,7 +1467,7 @@ void CashWindow::closeCash() {
         }
     }
 
-    const QDateTime now = QDateTime::currentDateTime();
+    const QDateTime now = simNow.isValid() ? simNow : QDateTime::currentDateTime();
     const QString timestamp = now.toString("yyyy-MM-dd_hh-mm-ss");
     const QString dateFormatted = now.toString("dd/MM/yyyy hh:mm");
     // PDF visibili in "Riepiloghi", dati tecnici nella cartella nascosta .data/storico
@@ -1376,6 +1485,8 @@ void CashWindow::closeCash() {
     root["totale_ordini"] = totalOrders;
     root["ordini_annullati"] = cancelled;
     root["incasso_totale"] = grandTotal;
+    root["sconti_totali"] = totalDiscounts;
+    root["ordini_scontati"] = discountedOrders;
     QJsonArray itemsArray;
     for (auto it = itemQuantities.cbegin(); it != itemQuantities.cend(); ++it) {
         itemsArray.append(QJsonObject{{"nome", it.key()},
@@ -1399,13 +1510,15 @@ void CashWindow::closeCash() {
         "<h1>CHIUSURA CASSA</h1>"
         "<h3>Archivio: %1 &nbsp;|&nbsp; %2</h3>"
         "<p><b>Ordini:</b> %3 &nbsp;&nbsp; <b>Annullati:</b> %4</p>"
-        "<p><b>Incasso totale:</b> <span style='color:#2E7D4F; font-size:18px;'><b>%5</b></span></p>"
+        "<p><b>Incasso totale:</b> <span style='color:#2E7D4F; font-size:18px;'><b>%5</b></span>"
+        " &nbsp;&nbsp; <b>Sconti:</b> %6 (%7 ordini)</p>"
         "<h2>Prodotti venduti</h2>"
         "<table><tr><th>Prodotto</th><th>Quantità</th><th>Prezzo medio</th><th>Totale</th></tr>")
         .arg(currentProject.toHtmlEscaped(), dateFormatted)
         .arg(totalOrders)
         .arg(cancelled)
-        .arg(Model::euro(grandTotal));
+        .arg(Model::euro(grandTotal), Model::euro(totalDiscounts))
+        .arg(discountedOrders);
 
     for (auto it = itemQuantities.cbegin(); it != itemQuantities.cend(); ++it) {
         const double tot = itemTotals[it.key()];
@@ -1414,6 +1527,8 @@ void CashWindow::closeCash() {
                     .arg(it.value())
                     .arg(Model::euro(it.value() ? tot / it.value() : 0.0), Model::euro(tot));
     }
+    if (totalDiscounts > 0)
+        html += QString("<tr><td colspan='3'>Sconti applicati</td><td>−%1</td></tr>").arg(Model::euro(totalDiscounts));
     html += QString("<tr class='total-row'><td colspan='3'>TOTALE INCASSATO</td><td>%1</td></tr></table></body></html>")
                 .arg(Model::euro(grandTotal));
 
@@ -1437,6 +1552,7 @@ void CashWindow::closeCash() {
     refreshOrdersTable();
     updateCart();
 
+    if (simSilent) return;
     if (QFile::exists(pdfPath)) {
         const auto open = QMessageBox::information(
             this, "Chiusura effettuata",
@@ -1549,23 +1665,35 @@ void CashWindow::openCustomerQr() {
 void CashWindow::openScanOrder() {
     QDialog d(this);
     d.setWindowTitle("QR del cliente");
-    d.setMinimumWidth(440);
+    d.setMinimumWidth(500);
     auto *v = new QVBoxLayout(&d);
     v->setContentsMargins(24, 22, 24, 20);
     v->setSpacing(10);
-    auto *title = new QLabel(QString::fromUtf8("📷  Passa il QR sul lettore"));
+    auto *title = new QLabel(QString::fromUtf8("📷  Leggi il QR del cliente"));
     title->setProperty("role", "h1");
-    auto *sub = new QLabel("Fai leggere al lettore USB il QR che il cliente ha sul telefono. "
-                           "L'ordine si compila da solo e puoi ancora modificarlo prima di confermare.");
+#ifdef SAGRA_CAMERA
+    auto *sub = new QLabel("Fai inquadrare alla telecamera il QR sul telefono del cliente, oppure passalo sul "
+                           "lettore USB. L'ordine si compila da solo e puoi ancora modificarlo prima di confermare.");
+#else
+    auto *sub = new QLabel("Passa il QR del telefono sul lettore USB. L'ordine si compila da solo e puoi "
+                           "ancora modificarlo prima di confermare.");
+#endif
     sub->setProperty("role", "muted");
     sub->setWordWrap(true);
+    auto *preview = new QLabel;
+    preview->setAlignment(Qt::AlignCenter);
+    preview->setMinimumSize(440, 300);
+    preview->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);   // l'immagine non deve far crescere la finestra
+    preview->setStyleSheet("background: #0B0F1A; border-radius: 12px; color: #9AA4BA;");
+    preview->setText("Avvio della telecamera…");
     auto *edit = new QLineEdit;
-    edit->setPlaceholderText("In attesa del lettore…");
+    edit->setPlaceholderText("Lettore USB: il codice compare qui");
     auto *status = new QLabel;
     status->setWordWrap(true);
     auto *cancel = new QPushButton("Annulla");
     v->addWidget(title);
     v->addWidget(sub);
+    v->addWidget(preview);
     v->addWidget(edit);
     v->addWidget(status);
     v->addWidget(cancel, 0, Qt::AlignRight);
@@ -1613,8 +1741,75 @@ void CashWindow::openScanOrder() {
     connect(edit, &QLineEdit::returnPressed, &d, process);
     connect(edit, &QLineEdit::textChanged, &d, [&] { idle.start(); });
     connect(&idle, &QTimer::timeout, &d, process);
+
+#ifdef SAGRA_CAMERA
+    // ---- telecamera del computer ----
+    QMediaCaptureSession session;
+    QVideoSink sink;
+    QCamera *camera = nullptr;
+    QrDecoder decoder;
+    QElapsedTimer sinceDecode, sinceBad;
+    sinceDecode.start();
+    QString lastBad;
+
+    session.setVideoSink(&sink);
+    connect(&sink, &QVideoSink::videoFrameChanged, &d, [&](const QVideoFrame &frame) {
+        if (!frame.isValid()) return;
+        const QImage img = frame.toImage();
+        if (img.isNull()) return;
+        preview->setPixmap(QPixmap::fromImage(img).scaled(preview->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
+        if (sinceDecode.elapsed() < 180) return;   // si legge circa 5 volte al secondo
+        sinceDecode.restart();
+        const QString text = decoder.decode(img);
+        if (text.isEmpty()) return;
+        if (text == lastBad && sinceBad.isValid() && sinceBad.elapsed() < 3000) return;   // stesso QR sbagliato
+        edit->setText(text);
+        process();
+        lastBad = text;      // se è arrivato qui il dialogo è ancora aperto: il QR non è stato accettato
+        sinceBad.restart();
+    });
+
+    auto startCamera = [&] {
+        const auto devices = QMediaDevices::videoInputs();
+        if (devices.isEmpty()) {
+            preview->setText("Nessuna telecamera trovata.\nUsa il lettore USB.");
+            return;
+        }
+        camera = new QCamera(QMediaDevices::defaultVideoInput(), &d);
+        session.setCamera(camera);
+        connect(camera, &QCamera::errorOccurred, &d, [&](QCamera::Error, const QString &message) {
+            preview->setText("Telecamera non disponibile:\n" + message + "\nUsa il lettore USB.");
+        });
+        camera->start();
+    };
+
+    QCameraPermission permission;
+    switch (qApp->checkPermission(permission)) {
+    case Qt::PermissionStatus::Granted:
+        startCamera();
+        break;
+    case Qt::PermissionStatus::Undetermined:
+        qApp->requestPermission(permission, &d, [&](const QPermission &result) {
+            if (result.status() == Qt::PermissionStatus::Granted) startCamera();
+            else preview->setText("Permesso negato per la telecamera.\nConcedilo in Impostazioni di Sistema →\n"
+                                  "Privacy e sicurezza → Fotocamera, oppure usa il lettore USB.");
+        });
+        break;
+    default:
+        preview->setText("Permesso negato per la telecamera.\nConcedilo in Impostazioni di Sistema →\n"
+                         "Privacy e sicurezza → Fotocamera, oppure usa il lettore USB.");
+        break;
+    }
+#else
+    preview->setText("Telecamera non disponibile in questa versione.\nUsa il lettore USB.");
+#endif
+
     edit->setFocus();
     d.exec();
+#ifdef SAGRA_CAMERA
+    if (camera) camera->stop();
+    session.setCamera(nullptr);
+#endif
 }
 
 // ===========================================================================

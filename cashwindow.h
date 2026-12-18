@@ -1,6 +1,7 @@
 #ifndef CASHWINDOW_H
 #define CASHWINDOW_H
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -14,6 +15,9 @@
 #include "product.h"
 
 class QAction;
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
 class QButtonGroup;
 class QGridLayout;
 class QHBoxLayout;
@@ -56,6 +60,8 @@ private:
     QString currentProject;
     QString baseArchivePath;
     QString sessionId;
+    QDateTime simNow;          // solo per la simulazione: data "finta" della chiusura
+    bool simSilent = false;    // solo per la simulazione: nessuna finestra di conferma
     QString currentArea;
     bool showAllOrders = false;
     bool editMode = false;
@@ -84,6 +90,10 @@ private:
     QLabel *cartCount = nullptr;
     QVBoxLayout *cartLayout = nullptr;
     QLabel *totalLabel = nullptr;
+    QCheckBox *discountCheck = nullptr;       // sconto personalizzato sull'ordine in corso
+    QDoubleSpinBox *discountValue = nullptr;
+    QComboBox *discountUnit = nullptr;        // "%" oppure "€"
+    QLabel *discountInfo = nullptr;           // "Subtotale … · Sconto −…"
     QLineEdit *noteEdit = nullptr;
     QPushButton *confirmBtn = nullptr;
     QPushButton *clearBtn = nullptr;
@@ -119,6 +129,8 @@ private:
     void updateTileCounts();
     void updateCart();
     void addToCart(const Product &p, int qty = 1);
+    double cartDiscount(double subtotal, QString *label = nullptr) const;
+    void resetDiscount();
     void changeQty(int index, int delta);
     void clearCart();
 
@@ -155,6 +167,7 @@ private:
     void openHistory();
     void showConnectionInfo();
     void openKitchenCode();
+    void runSimulation();      // prova di carico: 2 giorni di sagra (cashwindow_sim.cpp)
     void openCustomerQr();     // QR del menu da mostrare ai clienti
     void openScanOrder();      // lettura del QR dell'ordine con il lettore USB
     void showMessage(const QString &text, const QString &kind = QString());

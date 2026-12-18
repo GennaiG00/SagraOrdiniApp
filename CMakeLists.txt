@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(SagraOrdini VERSION 0.7 LANGUAGES CXX)
+project(SagraOrdini VERSION 0.8 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,8 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network PrintSupport)
+# Telecamera per leggere i QR dei clienti: facoltativa (senza Qt Multimedia resta il lettore USB)
+find_package(Qt6 OPTIONAL_COMPONENTS Multimedia)
 
 qt_standard_project_setup()
 
@@ -26,6 +28,7 @@ set(SOURCES
         logindialog.cpp
         cashwindow.h
         cashwindow.cpp
+        cashwindow_sim.cpp
         kitchenwindow.h
         kitchenwindow.cpp
         archivedialog.h
@@ -42,6 +45,14 @@ set(SOURCES
         qrorder.cpp
         third_party/qrcodegen/qrcodegen.hpp
         third_party/qrcodegen/qrcodegen.cpp
+        qrdecoder.h
+        qrdecoder.cpp
+        third_party/quirc/quirc.h
+        third_party/quirc/quirc_internal.h
+        third_party/quirc/quirc.c
+        third_party/quirc/decode.c
+        third_party/quirc/identify.c
+        third_party/quirc/version_db.c
 )
 
 # ---------------------------------------------------------------------------
@@ -57,6 +68,13 @@ endif()
 
 qt_add_executable(SagraOrdini MACOSX_BUNDLE WIN32 ${SOURCES} ${APP_ICON_MAC} ${APP_ICON_WIN})
 target_link_libraries(SagraOrdini PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
+if(TARGET Qt6::Multimedia)
+    target_link_libraries(SagraOrdini PRIVATE Qt6::Multimedia)
+    target_compile_definitions(SagraOrdini PRIVATE SAGRA_CAMERA)
+    message(STATUS "Telecamera per i QR: attiva (Qt Multimedia trovato)")
+else()
+    message(STATUS "Telecamera per i QR: NON attiva (Qt Multimedia non installato): resta il lettore USB")
+endif()
 qt_add_resources(SagraOrdini "risorse" PREFIX "/" FILES resources/icon.png)
 
 set_target_properties(SagraOrdini PROPERTIES

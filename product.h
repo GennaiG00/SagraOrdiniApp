@@ -63,8 +63,11 @@ struct Order {
     QDateTime created;
     QString note;               // nota libera o numero tavolo
     QList<OrderLine> lines;
+    double discount = 0.0;      // sconto in euro applicato in cassa (0 = nessuno)
+    QString discountLabel;      // es. "Sconto 10%" o "Sconto 5,00 €"
 
-    double total() const;
+    double subtotal() const;    // somma delle righe, prima dello sconto
+    double total() const;       // da pagare: subtotale meno sconto
     int itemCount() const;
     QStringList areas() const;
     bool hasArea(const QString &area) const;          // area vuota = qualsiasi
