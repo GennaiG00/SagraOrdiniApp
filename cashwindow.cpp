@@ -2,7 +2,9 @@
 #include "archivedialog.h"
 #include "crypto.h"
 #include "menueditordialog.h"
+#ifdef SAGRA_CAMERA
 #include "qrdecoder.h"
+#endif
 #include "qrorder.h"
 #include "theme.h"
 #include "uiwidgets.h"
@@ -46,10 +48,14 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
 #include <QNetworkInterface>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QMarginsF>
 #include <QPageLayout>
 #include <QPageSize>
+#include <QPointer>
 #include <QPrinter>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -140,6 +146,16 @@ CashWindow::CashWindow(const Session &session, QWidget *parent)
     openArchiveDialog();
 }
 
+// I collegamenti si chiudono prima di distruggere la finestra: il segnale "disconnected"
+// userebbe altrimenti elenchi e scritte già cancellati (crash uscendo con una cucina collegata)
+CashWindow::~CashWindow() {
+    server.close();
+    for (auto *socket : server.findChildren<QTcpSocket *>()) {
+        socket->disconnect(this);
+        socket->abort();
+    }
+}
+
 void CashWindow::buildUi() {
     auto *central = new QWidget;
     auto *root = new QVBoxLayout(central);
@@ -155,6 +171,7 @@ void CashWindow::buildUi() {
     setCentralWidget(central);
 
     statusMsg = new QLabel;
+    statusMsg->setTextFormat(Qt::PlainText);   // mostra testi arrivati da fuori (QR dei clienti, rete): mai HTML
     statusBar()->addWidget(statusMsg, 1);
     auto *ipLabel = new QLabel(QString("IP cassa: %1").arg(localAddresses().join("  ·  ")));
     ipLabel->setToolTip("Indirizzo da inserire in cucina se non trova la cassa da sola");
@@ -187,15 +204,13 @@ QWidget *CashWindow::buildTopBar() {
     title->setObjectName("AppTitle");
     l->addWidget(title);
 
-    auto *accountLabel = new QLabel(m_session.offline ? QString("%1  ·  offline").arg(m_session.displayName)
-                                                      : m_session.displayName);
+    auto *accountLabel = new QLabel(m_session.displayName);
+    accountLabel->setTextFormat(Qt::PlainText);
     accountLabel->setObjectName("TopPill");
-    accountLabel->setToolTip(m_session.offline
-                                 ? QString("%1\nAccesso senza internet: l'account verrà verificato al prossimo accesso online")
-                                       .arg(m_session.email)
-                                 : m_session.email);
+    accountLabel->setToolTip("Profilo aperto su questo computer");
     l->addWidget(accountLabel);
     archiveLabel = new QLabel("Nessun archivio");
+    archiveLabel->setTextFormat(Qt::PlainText);
     archiveLabel->setObjectName("TopPill");
     l->addWidget(archiveLabel);
     l->addSpacing(18);
@@ -261,8 +276,10 @@ QWidget *CashWindow::buildTopBar() {
     m->addSeparator();
     addItem("Chiudi cassa (fine giornata)…", &CashWindow::closeCash);
     m->addSeparator();
+#ifdef SAGRA_SIM
     addItem("Prova di carico: simula 2 giorni di sagra…", &CashWindow::runSimulation);
     m->addSeparator();
+#endif
     addItem("Esci (cambia utente)", &CashWindow::logout);
     menuBtn->setMenu(m);
     l->addWidget(menuBtn);
@@ -758,6 +775,7 @@ void CashWindow::updateCart() {
         dot->setFixedSize(10, 10);
         dot->setStyleSheet(QString("background: %1; border-radius: 5px;").arg(Model::areaColor(line.area).name()));
         auto *name = new QLabel(line.name);
+        name->setTextFormat(Qt::PlainText);
         name->setProperty("role", "cartName");
         name->setWordWrap(true);
         auto *minus = new QPushButton("−");
@@ -1303,13 +1321,34 @@ void CashWindow::setProject(const QString &projectName) {
         return refuse("Questo archivio appartiene a un altro account e non può essere aperto.");
 
     // Se i dati sono cifrati con un'altra chiave non li apriamo (e soprattutto non li sovrascriviamo)
+    bool plain = false;
     for (const char *f : {"menu.json", "orders.json", "session.txt", "impostazioni.json"}) {
         DataStore::ReadStatus st;
         DataStore::read(dataDir + "/" + f, &st);
         if (st == DataStore::ReadStatus::Locked)
-            return refuse("I dati di questo archivio sono cifrati con una chiave diversa (per esempio dopo un "
-                          "\"ricomincia\" in seguito al cambio password) e non possono essere aperti.\n\n"
-                          "I PDF nella cartella Riepiloghi restano leggibili.");
+            return refuse("I dati di questo archivio sono cifrati con una chiave diversa e non possono essere "
+                          "aperti.\n\nI PDF nella cartella Riepiloghi restano leggibili.");
+        if (st == DataStore::ReadStatus::Plain) plain = true;
+    }
+    if (plain && !owner.isEmpty())
+        return refuse("Un file di questo archivio non è cifrato come dovrebbe: è danneggiato oppure è stato "
+                      "sostituito da qualcuno. Per sicurezza l'archivio non viene aperto.\n\n"
+                      "Ripristina la cartella .data da una copia di riserva.");
+    if (plain) {   // archivio di una vecchia versione, senza proprietario e in chiaro
+        if (QMessageBox::question(this, "Archivio in chiaro",
+                                  QString("L'archivio \"%1\" è di una vecchia versione e non è protetto.\n\n"
+                                          "Vuoi importarlo nel tuo profilo? I suoi dati verranno cifrati.\n"
+                                          "Rispondi Sì solo se riconosci questo archivio.").arg(name),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            if (currentProject.isEmpty()) QTimer::singleShot(0, this, &CashWindow::openArchiveDialog);
+            return;
+        }
+        for (const QString &folder : {dataDir, dataDir + "/storico"}) {
+            QDir dir(folder);
+            for (const QString &f : dir.entryList({"*.json", "session.txt"}, QDir::Files))
+                if (!DataStore::importPlain(dir.filePath(f)))
+                    return refuse("Non è stato possibile cifrare i dati dell'archivio (disco pieno o cartella protetta?).");
+        }
     }
     if (owner.isEmpty()) {
         QSaveFile f(dataDir + "/owner");
@@ -1326,7 +1365,6 @@ void CashWindow::setProject(const QString &projectName) {
     // cambia solo con la chiusura cassa.
     sessionId = QString::fromUtf8(DataStore::read(dataDir + "/session.txt")).trimmed();
     if (sessionId.isEmpty()) newSession();
-    else DataStore::write(dataDir + "/session.txt", sessionId.toUtf8());   // cifra se era in chiaro
 
     // Riordina gli archivi creati con la versione precedente:
     // PDF in "Riepiloghi" (visibile), file tecnici in ".data/storico" (nascosto)
@@ -1352,23 +1390,6 @@ void CashWindow::setProject(const QString &projectName) {
 
     loadMenu();
     loadOrders();
-
-    // Cifra subito anche i file scritti dalle versioni precedenti (in chiaro)
-    saveMenu();
-    saveOrders();
-    {
-        ArchiveSettings settings(getHiddenDataPath());
-        settings.sync();
-        QDir history(getHiddenDataPath() + "/storico");
-        for (const QString &f : history.entryList({"*.json"}, QDir::Files)) {
-            const QString path = history.filePath(f);
-            QFile raw(path);
-            if (raw.open(QIODevice::ReadOnly) && !Crypto::isSealed(raw.read(64))) {
-                raw.close();
-                DataStore::write(path, DataStore::read(path));
-            }
-        }
-    }
 
     rebuildAreaBar();
     rebuildProducts();
@@ -1606,7 +1627,7 @@ void CashWindow::openCustomerQr() {
 
     auto *image = new QLabel;
     image->setAlignment(Qt::AlignCenter);
-    image->setMinimumSize(380, 380);
+    image->setMinimumSize(480, 480);
     auto *info = new QLabel;
     info->setProperty("role", "muted");
     info->setWordWrap(true);
@@ -1624,41 +1645,98 @@ void CashWindow::openCustomerQr() {
     v->addWidget(sub);
     v->addWidget(urlHint);
     v->addWidget(urlEdit);
+    auto *pageState = new QLabel;   // la pagina risponde davvero?
+    pageState->setWordWrap(true);
+    v->addWidget(pageState);
     v->addWidget(image, 1);
     v->addWidget(info);
     v->addLayout(row);
 
-    QImage qr;
-    auto refresh = [&] {
-        QString base = urlEdit->text().trimmed();
+    // Indirizzo scritto a mano: si aggiunge https:// se manca e si toglie l'eventuale parte dopo #
+    auto pageUrl = [&] {
+        QString base = urlEdit->text().trimmed().section('#', 0, 0);
         if (base.isEmpty()) base = placeholder;
+        if (!base.contains("://")) base.prepend("https://");
+        return base;
+    };
+
+    QString qrText;
+    auto refresh = [&] {
         const QString header = ArchiveSettings(getHiddenDataPath()).value("print/header", "Sagra").toString();
-        const QString url = base + "#" + QrOrder::menuPayload(menu, header);
-        qr = QrOrder::qrImage(url, 5, 3);
-        save->setEnabled(!qr.isNull());
-        if (qr.isNull()) {
+        qrText = pageUrl() + "#" + QrOrder::menuPayload(menu, header);
+        const int modules = QrOrder::qrImage(qrText, 1, 4).width();   // 0 = testo troppo lungo
+        save->setEnabled(modules > 0);
+        if (modules == 0) {
             image->setPixmap(QPixmap());
             image->setText("Il menu è troppo lungo per un solo QR.\nAccorcia i nomi o togli qualche piatto.");
             info->clear();
             return;
         }
-        image->setPixmap(QPixmap::fromImage(qr).scaled(380, 380, Qt::KeepAspectRatio, Qt::FastTransformation));
-        info->setText(base.contains("TUOUTENTE")
-                          ? "⚠ L'indirizzo è ancora quello di esempio: scrivi qui sopra quello della tua pagina."
-                          : QString("%1 piatti nel menu. Se cambi il menu, rigenera e ristampa il QR.").arg(menu.size()));
+        // Ogni quadratino occupa un numero intero di pixel: ridimensionare l'immagine la renderebbe illeggibile
+        const qreal dpr = d.devicePixelRatioF();
+        QPixmap pixmap = QPixmap::fromImage(QrOrder::qrImage(qrText, qMax(3, int(480 * dpr) / modules), 4));
+        pixmap.setDevicePixelRatio(dpr);
+        image->setPixmap(pixmap);
+        info->setText(QString("%1 piatti nel menu. Se cambi il menu, rigenera e ristampa il QR.").arg(menu.size()));
     };
-    connect(urlEdit, &QLineEdit::textChanged, &d, refresh);
+
+    // Un QR che apre una pagina inesistente sembra giusto ma non serve a niente: si controlla subito
+    QNetworkAccessManager net;
+    QPointer<QNetworkReply> pending;
+    auto showState = [&](const QString &text, const char *color) {
+        pageState->setStyleSheet(QString("color: %1;").arg(color));
+        pageState->setText(text);
+    };
+    auto checkPage = [&] {
+        if (pending) {
+            pending->disconnect(&d);
+            pending->abort();
+            pending->deleteLater();
+        }
+        if (pageUrl().contains("TUOUTENTE")) {
+            showState("⚠ L'indirizzo è ancora quello di esempio: il QR non funzionerà. Scrivi quello della tua pagina.", "#B42318");
+            return;
+        }
+        showState("Controllo che la pagina risponda…", "#667085");
+        QNetworkRequest request{QUrl(pageUrl())};
+        request.setTransferTimeout(8000);
+        QNetworkReply *reply = net.get(request);
+        pending = reply;
+        connect(reply, &QNetworkReply::finished, &d, [&, reply] {
+            reply->deleteLater();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (status == 200 && reply->readAll().contains("SGR1"))
+                showState("✓ La pagina risponde: il QR è pronto.", "#067647");
+            else if (status == 200)
+                showState("⚠ A questo indirizzo c'è un'altra pagina, non quella degli ordini (webapp/index.html).", "#B42318");
+            else if (status > 0)
+                showState(QString("⚠ La pagina non esiste (errore %1): ai clienti il QR non funzionerà. Va pubblicata, "
+                                  "vedi webapp/LEGGIMI.md.").arg(status), "#B42318");
+            else
+                showState("⚠ Non riesco a controllare la pagina: indirizzo sbagliato, oppure questo computer non è su internet.", "#B54708");
+        });
+    };
+    QTimer checkDelay;   // si controlla quando si smette di scrivere
+    checkDelay.setSingleShot(true);
+    checkDelay.setInterval(700);
+    connect(&checkDelay, &QTimer::timeout, &d, checkPage);
+    connect(urlEdit, &QLineEdit::textChanged, &d, [&] {
+        refresh();
+        checkDelay.start();
+    });
     refresh();
+    checkPage();
 
     connect(save, &QPushButton::clicked, &d, [&] {
         const QString path = QFileDialog::getSaveFileName(&d, "Salva il QR", "QR_ordina.png", "Immagine PNG (*.png)");
-        if (!path.isEmpty() && !qr.isNull()) {
-            const int factor = qMax(1, 1200 / qMax(1, qr.width()));
-            qr.scaled(qr.size() * factor, Qt::KeepAspectRatio, Qt::FastTransformation).save(path, "PNG");
-        }
+        if (path.isEmpty()) return;
+        const int modules = QrOrder::qrImage(qrText, 1, 4).width();
+        if (modules == 0 || !QrOrder::qrImage(qrText, qMax(8, 1600 / modules), 4).save(path, "PNG"))
+            QMessageBox::warning(&d, "Salva il QR", "Non è stato possibile salvare l'immagine.");
     });
     connect(close, &QPushButton::clicked, &d, &QDialog::accept);
     d.exec();
+    if (pending) pending->disconnect(&d);
     pc.setValue("order/pageUrl", urlEdit->text().trimmed());
 }
 
@@ -1830,34 +1908,67 @@ void CashWindow::startNetwork() {
 void CashWindow::newKitchen() {
     while (server.hasPendingConnections()) {
         QTcpSocket *socket = server.nextPendingConnection();
+        if (guests.size() >= 20) {   // troppi collegamenti senza codice: qualcuno sta disturbando
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
         socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setReadBufferSize(KitchenLink::MaxKitchenLine + 1024);   // mai più di così in memoria
         socket->setProperty("lastRx", QDateTime::currentMSecsSinceEpoch());
-        socket->setProperty("authed", false);
+        guests.insert(socket);
 
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             kitchens.removeAll(socket);
+            guests.remove(socket);
+            channels.remove(socket);
             socket->deleteLater();
             updateKitchenPill();
         });
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
             socket->setProperty("lastRx", QDateTime::currentMSecsSinceEpoch());
             while (socket->canReadLine()) {
-                const auto doc = QJsonDocument::fromJson(socket->readLine());
-                if (doc.isObject()) handleKitchenMessage(socket, doc.object());
+                const QByteArray line = socket->readLine();
+                if (channels.contains(socket)) {
+                    QJsonObject message;
+                    if (!channels[socket].unwrap(line, &message)) {   // riga alterata: si ricomincia da capo
+                        socket->abort();
+                        return;
+                    }
+                    handleKitchenMessage(socket, message);
+                } else if (guests.contains(socket)) {   // prima del codice si accetta solo "hello" con la prova
+                    if (line.size() > KitchenLink::MaxHandshakeLine) {
+                        socket->abort();
+                        return;
+                    }
+                    const QJsonObject hello = QJsonDocument::fromJson(line).object();
+                    if (hello["type"].toString() == "hello") authenticateKitchen(socket, hello);
+                } else {
+                    return;   // rifiutato o già scollegato
+                }
             }
+            const int limit = channels.contains(socket) ? KitchenLink::MaxKitchenLine : KitchenLink::MaxHandshakeLine;
+            if (socket->bytesAvailable() > limit) socket->abort();   // riga senza fine
         });
 
         // Nessun dato finché la cucina non dimostra di conoscere il codice
         const QString nonce = QString::fromLatin1(Crypto::randomBytes(16).toHex());
         socket->setProperty("nonce", nonce);
-        socket->write(QJsonDocument(QJsonObject{{"type", "challenge"}, {"nonce", nonce}})
+        socket->write(QJsonDocument(QJsonObject{{"type", "challenge"},
+                                                {"salt", QString::fromLatin1(kitchenSalt.toBase64())},
+                                                {"nonce", nonce}})
                           .toJson(QJsonDocument::Compact) + '\n');
-        QTimer::singleShot(10000, socket, [socket] {   // chi non si presenta entro 10 s viene scollegato
-            if (!socket->property("authed").toBool()) socket->abort();
+        QTimer::singleShot(10000, socket, [this, socket] {   // chi non si presenta entro 10 s viene scollegato
+            if (!channels.contains(socket)) socket->abort();
         });
     }
     updateKitchenPill();
+}
+
+void CashWindow::sendTo(QTcpSocket *socket, const QByteArray &json) {
+    const auto it = channels.find(socket);
+    if (it != channels.end()) socket->write(it->wrap(json));
 }
 
 QString CashWindow::kitchenCodePath() const {
@@ -1867,21 +1978,29 @@ QString CashWindow::kitchenCodePath() const {
 }
 
 bool CashWindow::loadKitchenCode() {
-    kitchenCode = QString::fromUtf8(DataStore::read(kitchenCodePath())).trimmed();
-    if (!kitchenCode.isEmpty()) return false;
-    const QByteArray r = Crypto::randomBytes(4);
-    quint32 n = 0;
-    for (uchar b : r) n = (n << 8) | b;
-    kitchenCode = QString("%1").arg(n % 1000000, 6, 10, QChar('0'));
-    saveKitchenCode();
+    kitchenCode = KitchenLink::normalizeCode(QString::fromUtf8(DataStore::read(kitchenCodePath())));
+    if (kitchenCode.size() == KitchenLink::CodeLength) {
+        deriveKitchenKey();
+        return false;
+    }
+    createKitchenCode();   // primo avvio, oppure codice corto di una versione precedente
     return true;
 }
 
-void CashWindow::saveKitchenCode() const {
-    DataStore::write(kitchenCodePath(), kitchenCode.toUtf8());
+void CashWindow::createKitchenCode() {
+    kitchenCode = KitchenLink::newCode();
+    deriveKitchenKey();
+    if (!DataStore::write(kitchenCodePath(), kitchenCode.toUtf8()))
+        QMessageBox::warning(this, "Codice cucina", "Non è stato possibile salvare il codice: al prossimo avvio sarà diverso.");
+}
+
+void CashWindow::deriveKitchenKey() {
+    kitchenSalt = Crypto::randomBytes(16);
+    kitchenMaster = KitchenLink::masterKey(kitchenCode, kitchenSalt);
 }
 
 void CashWindow::denyKitchen(QTcpSocket *socket, const QString &reason) {
+    guests.remove(socket);
     socket->write(QJsonDocument(QJsonObject{{"type", "denied"}, {"reason", reason}})
                       .toJson(QJsonDocument::Compact) + '\n');
     socket->flush();
@@ -1897,20 +2016,29 @@ void CashWindow::authenticateKitchen(QTcpSocket *socket, const QJsonObject &hell
         denyKitchen(socket, "locked");
         return;
     }
-    const QString expected = Net::proof(kitchenCode, socket->property("nonce").toString());
-    const QString got = hello["proof"].toString();
-    if (got.isEmpty() || got != expected) {
+    const QString nonce = socket->property("nonce").toString();
+    const QString kitchenNonce = hello["nonce"].toString();
+    if (kitchenNonce.size() < 32) {   // schermo cucina di una versione precedente alla 0.9
+        showMessage(QString("Lo schermo cucina %1 ha una versione vecchia: va aggiornato").arg(ip), "warning");
+        denyKitchen(socket, "version");
+        return;
+    }
+    const QString expected = KitchenLink::proof(kitchenMaster, "cucina", nonce, kitchenNonce);
+    if (!Crypto::equal(hello["proof"].toString().toLatin1(), expected.toLatin1())) {
         fails << now;
         showMessage(QString("Tentativo di collegamento alla cucina con codice errato da %1").arg(ip), "warning");
         denyKitchen(socket, "wrong");
         return;
     }
     fails.clear();
-    socket->setProperty("authed", true);
-    socket->setProperty("station", hello["station"].toString());
-    socket->setProperty("host", hello["host"].toString());
+    guests.remove(socket);
+    // Anche la cassa dimostra di conoscere il codice; da qui in poi è tutto cifrato
+    socket->write(QJsonDocument(QJsonObject{{"type", "welcome"},
+                                            {"proof", KitchenLink::proof(kitchenMaster, "cassa", nonce, kitchenNonce)}})
+                      .toJson(QJsonDocument::Compact) + '\n');
+    channels.insert(socket, KitchenLink::Channel(kitchenMaster, nonce, kitchenNonce, true));
     kitchens.append(socket);
-    socket->write(snapshotMessage());
+    sendTo(socket, snapshotMessage());
     updateKitchenPill();
 }
 
@@ -1928,11 +2056,11 @@ void CashWindow::openKitchenCode() {
                            "lavora in cucina.");
     sub->setProperty("role", "muted");
     sub->setWordWrap(true);
-    auto *codeLabel = new QLabel(kitchenCode);
+    auto *codeLabel = new QLabel(KitchenLink::displayCode(kitchenCode));
     codeLabel->setAlignment(Qt::AlignCenter);
     codeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    codeLabel->setStyleSheet("font-size: 40px; font-weight: 700; letter-spacing: 6px; padding: 10px;");
-    auto *change = new QPushButton("Scegli un altro codice…");
+    codeLabel->setStyleSheet("font-size: 32px; font-weight: 700; letter-spacing: 4px; padding: 10px;");
+    auto *change = new QPushButton("Genera un nuovo codice…");
     auto *close = new QPushButton("Chiudi");
     close->setProperty("variant", "primary");
     auto *row = new QHBoxLayout;
@@ -1945,19 +2073,13 @@ void CashWindow::openKitchenCode() {
     v->addLayout(row);
     connect(close, &QPushButton::clicked, &d, &QDialog::accept);
     connect(change, &QPushButton::clicked, &d, [&] {
-        bool ok = false;
-        const QString text = QInputDialog::getText(&d, "Nuovo codice",
-                                                   "Scrivi il nuovo codice (almeno 4 tra lettere e numeri).\n"
-                                                   "Gli schermi cucina già collegati dovranno rientrare con il nuovo codice.",
-                                                   QLineEdit::Normal, QString(), &ok).trimmed().toUpper();
-        if (!ok) return;
-        if (text.size() < 4) {
-            QMessageBox::warning(&d, "Codice troppo corto", "Servono almeno 4 caratteri.");
+        if (QMessageBox::question(&d, "Nuovo codice",
+                                  "Vuoi generare un nuovo codice?\n\nGli schermi cucina già collegati dovranno "
+                                  "rientrare con il nuovo codice.",
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
-        }
-        kitchenCode = text;
-        saveKitchenCode();
-        codeLabel->setText(kitchenCode);
+        createKitchenCode();
+        codeLabel->setText(KitchenLink::displayCode(kitchenCode));
         const auto current = kitchens;
         for (auto *s : current) s->abort();   // il vecchio codice non vale più
     });
@@ -1966,14 +2088,11 @@ void CashWindow::openKitchenCode() {
 
 void CashWindow::handleKitchenMessage(QTcpSocket *socket, const QJsonObject &message) {
     const QString type = message["type"].toString();
-    if (!socket->property("authed").toBool()) {   // prima del codice si accetta solo "hello" con la prova
-        if (type == "hello") authenticateKitchen(socket, message);
-        return;
-    }
     if (type == "ping") return;
-    if (type == "hello") {
-        socket->setProperty("station", message["station"].toString());
-        socket->setProperty("host", message["host"].toString());
+    if (type == "hello") {   // postazione scelta sullo schermo cucina
+        QString station = message["station"].toString().left(40);
+        station.remove('<');   // finisce in suggerimenti e finestre che interpretano l'HTML
+        socket->setProperty("station", station);
         updateKitchenPill();
         return;
     }
@@ -2033,16 +2152,16 @@ QByteArray CashWindow::snapshotMessage() const {
                               {"serverTime", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)},
                               {"menu", menuJson},
                               {"orders", arr}};
-    return QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+    return QJsonDocument(message).toJson(QJsonDocument::Compact);
 }
 
 void CashWindow::broadcast() {
     const QByteArray message = snapshotMessage();
-    for (auto *socket : kitchens) socket->write(message);
+    for (auto *socket : kitchens) sendTo(socket, message);
 }
 
 void CashWindow::sendHeartbeat() {
-    const QByteArray ping("{\"type\":\"ping\"}\n");
+    const QByteArray ping("{\"type\":\"ping\"}");
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const auto current = kitchens;  // copia: abort() può modificare la lista
     for (auto *socket : current) {
@@ -2050,7 +2169,7 @@ void CashWindow::sendHeartbeat() {
             socket->abort();   // schermo spento o rete caduta: lo togliamo dalla lista
             continue;
         }
-        socket->write(ping);
+        sendTo(socket, ping);
     }
 
     // Annuncio UDP: permette alla cucina di trovare la cassa senza scrivere l'IP
@@ -2059,20 +2178,20 @@ void CashWindow::sendHeartbeat() {
                                                           {"project", currentProject}})
                                     .toJson(QJsonDocument::Compact);
     QSet<QString> sent;
-    auto sendTo = [&](const QHostAddress &address) {
+    auto announceTo = [&](const QHostAddress &address) {
         if (address.isNull() || sent.contains(address.toString())) return;
         sent.insert(address.toString());
         beacon.writeDatagram(announce, address, Net::DiscoveryPort);
     };
-    sendTo(QHostAddress(QHostAddress::LocalHost));
-    sendTo(QHostAddress(QHostAddress::Broadcast));
+    announceTo(QHostAddress(QHostAddress::LocalHost));
+    announceTo(QHostAddress(QHostAddress::Broadcast));
     for (const auto &iface : QNetworkInterface::allInterfaces()) {
         const auto flags = iface.flags();
         if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning) ||
             !(flags & QNetworkInterface::CanBroadcast) || (flags & QNetworkInterface::IsLoopBack))
             continue;
         for (const auto &entry : iface.addressEntries())
-            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) sendTo(entry.broadcast());
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) announceTo(entry.broadcast());
     }
 }
 

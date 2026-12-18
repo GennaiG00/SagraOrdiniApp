@@ -138,6 +138,9 @@ QString ArchiveDialog::getBasePath(QWidget *parent) {
             break;
         }
     }
+    // Elenco di tutte le cartelle usate: serve alla disinstallazione per cancellare i dati anche in quelle vecchie
+    QStringList used = settings.value("archivePaths").toStringList();
+    if (!used.contains(path)) settings.setValue("archivePaths", used << path);
     return path;
 }
 

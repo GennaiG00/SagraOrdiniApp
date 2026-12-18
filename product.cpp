@@ -4,13 +4,6 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QLocale>
-#include <QMessageAuthenticationCode>
-
-QString Net::proof(const QString &code, const QString &nonce) {
-    const QByteArray key = code.trimmed().toUpper().toUtf8();
-    return QString::fromLatin1(
-        QMessageAuthenticationCode::hash(nonce.toUtf8(), key, QCryptographicHash::Sha256).toHex());
-}
 
 // ---------------------------------------------------------------------------
 // Order
@@ -203,11 +196,7 @@ bool applyKitchenOp(QList<Order> &orders, const QJsonObject &op) {
             }
             return changed;
         }
-        if (type == "state") {   // compatibilità con la vecchia cucina
-            o.state = op["state"].toString("open");
-            return true;
-        }
-        return false;
+        return false;   // consegnare o annullare un ordine si può solo dalla cassa
     }
     return false;
 }

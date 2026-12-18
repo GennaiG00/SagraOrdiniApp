@@ -1,4 +1,5 @@
 #include "kitchenwindow.h"
+#include "crypto.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -29,7 +30,6 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QStandardPaths>
-#include <QSysInfo>
 #include <QTime>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -42,7 +42,16 @@ constexpr int CardMinWidth = 300;
 QString cachePath() {
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dir);
-    return dir + "/kitchen_cache.json";
+    QFile::remove(dir + "/kitchen_cache.json");   // copia in chiaro delle versioni precedenti
+    return dir + "/kitchen_cache.dat";
+}
+
+// Nomi e note arrivano da clienti e rete: si mostrano come testo, mai come HTML
+QLabel *plainLabel(const QString &text) {
+    auto *l = new QLabel;
+    l->setTextFormat(Qt::PlainText);
+    l->setText(text);
+    return l;
 }
 
 void clearLayout(QLayout *layout) {
@@ -73,7 +82,10 @@ KitchenWindow::KitchenWindow(const QString &code, QWidget *parent) : QMainWindow
 
     socket = new QTcpSocket(this);
     connect(socket, &QTcpSocket::connected, this, &KitchenWindow::onConnected);
-    connect(socket, &QTcpSocket::disconnected, this, [this] { updateConnectionUi(); });
+    connect(socket, &QTcpSocket::disconnected, this, [this] {
+        channel = KitchenLink::Channel();
+        updateConnectionUi();
+    });
     connect(socket, &QTcpSocket::readyRead, this, &KitchenWindow::readData);
     connect(socket, &QAbstractSocket::errorOccurred, this, [this] { updateConnectionUi(); });
 
@@ -92,11 +104,18 @@ KitchenWindow::KitchenWindow(const QString &code, QWidget *parent) : QMainWindow
     connect(tick, &QTimer::timeout, this, &KitchenWindow::onTick);
     tick->start();
 
+    cacheKey = KitchenLink::masterKey(accessCode, "sagra-cucina-cache");
     loadCache();
     rebuildStations();
     rebuild();
     updateConnectionUi();
     QTimer::singleShot(300, this, &KitchenWindow::tryConnect);
+}
+
+// Vedi ~CashWindow: niente segnali di rete mentre la finestra viene distrutta
+KitchenWindow::~KitchenWindow() {
+    socket->disconnect(this);
+    socket->abort();
 }
 
 void KitchenWindow::buildUi() {
@@ -286,8 +305,17 @@ void KitchenWindow::handleDenied(const QString &reason) {
     denied = true;
     socket->abort();
     const bool locked = reason == "locked";
-    if (!locked) QSettings(AppInfo::Org, AppInfo::App).remove("kitchen/code");   // non ricordare un codice sbagliato
-    QTimer::singleShot(0, this, [this, locked] {
+    const bool version = reason == "version";
+    if (!locked && !version)
+        QSettings(AppInfo::Org, AppInfo::App).remove("kitchen/savedCode");   // non ricordare un codice sbagliato
+    QTimer::singleShot(0, this, [this, locked, version] {
+        if (version) {
+            QMessageBox::warning(this, "Versioni diverse",
+                                 "Cassa e cucina hanno versioni diverse di Sagra Ordini.\n"
+                                 "Installa la stessa versione su tutti i computer.");
+            emit logoutRequested();
+            return;
+        }
         QMessageBox::warning(this, locked ? "Troppi tentativi" : "Codice errato",
                              locked ? "Troppi tentativi con un codice sbagliato. Riprova tra 10 minuti."
                                     : "Il codice cucina non è corretto.\nChiedilo a chi gestisce la cassa "
@@ -316,8 +344,8 @@ void KitchenWindow::onConnected() {
     lastRx.restart();
     pingClock.restart();
 
-    lastHost = currentHost;
-    QSettings(AppInfo::Org, AppInfo::App).setValue("kitchen/lastHost", lastHost);
+    channel = KitchenLink::Channel();
+    cashNonce.clear();
 
     // Il "hello" con la prova del codice parte quando la cassa manda la sua sfida (vedi readData)
     updateConnectionUi();
@@ -375,11 +403,11 @@ void KitchenWindow::onTick() {
 void KitchenWindow::updateConnectionUi() {
     const auto st = socket ? socket->state() : QAbstractSocket::UnconnectedState;
     QString text, state, bannerText;
-    if (st == QAbstractSocket::ConnectedState) {
+    if (st == QAbstractSocket::ConnectedState && channel.isValid()) {
         text = "●  Collegato alla cassa";
         state = "ok";
     } else {
-        const bool connecting = (st == QAbstractSocket::ConnectingState || st == QAbstractSocket::HostLookupState);
+        const bool connecting = (st == QAbstractSocket::ConnectedState || st == QAbstractSocket::ConnectingState || st == QAbstractSocket::HostLookupState);
         text = connecting ? "●  Collegamento…" : "●  Non collegato";
         state = connecting ? "warn" : "bad";
         if (targetHost().isEmpty())
@@ -473,15 +501,15 @@ void KitchenWindow::openConnectionSettings() {
 }
 
 void KitchenWindow::send(const QJsonObject &message) {
-    if (socket->state() == QAbstractSocket::ConnectedState)
-        socket->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+    if (socket->state() == QAbstractSocket::ConnectedState && channel.isValid())
+        socket->write(channel.wrap(QJsonDocument(message).toJson(QJsonDocument::Compact)));
 }
 
 void KitchenWindow::queueOp(const QJsonObject &opIn) {
     QJsonObject op = opIn;
     op["session"] = session;   // la cassa scarta spunte riferite a una giornata già chiusa
     Model::applyKitchenOp(orders, op);   // aggiornamento immediato a schermo
-    if (socket->state() == QAbstractSocket::ConnectedState) send(op);
+    if (socket->state() == QAbstractSocket::ConnectedState && channel.isValid()) send(op);
     else pendingOps.append(op);
     saveCache();
     requestRebuild();
@@ -508,27 +536,68 @@ void KitchenWindow::setOrderDone(int number, bool done) {
     }
 }
 
+// Riconoscimento reciproco. false = chi risponde non conosce il codice (o non è una cassa)
+bool KitchenWindow::handshake(const QJsonObject &j) {
+    const QString type = j["type"].toString();
+    if (type == "denied") {
+        handleDenied(j["reason"].toString());
+        return true;
+    }
+    if (type == "challenge") {
+        if (!cashNonce.isEmpty()) return false;   // una sola sfida per collegamento
+        const QByteArray salt = QByteArray::fromBase64(j["salt"].toString().toLatin1());
+        if (salt.isEmpty()) {
+            handleDenied("version");
+            return true;
+        }
+        cashNonce = j["nonce"].toString();
+        if (salt.size() != 16 || cashNonce.size() != 32) return false;
+        if (salt != linkSalt) {   // calcolo lento: si rifà solo se la cassa è cambiata o ripartita
+            linkMaster = KitchenLink::masterKey(accessCode, salt);
+            linkSalt = salt;
+        }
+        kitchenNonce = QString::fromLatin1(Crypto::randomBytes(16).toHex());
+        socket->write(QJsonDocument(QJsonObject{{"type", "hello"}, {"nonce", kitchenNonce},
+                                                {"proof", KitchenLink::proof(linkMaster, "cucina", cashNonce, kitchenNonce)}})
+                          .toJson(QJsonDocument::Compact) + '\n');
+        return true;
+    }
+    if (type == "welcome" && !cashNonce.isEmpty() &&
+        Crypto::equal(j["proof"].toString().toLatin1(),
+                      KitchenLink::proof(linkMaster, "cassa", cashNonce, kitchenNonce).toLatin1())) {
+        channel = KitchenLink::Channel(linkMaster, cashNonce, kitchenNonce, false);
+        lastHost = currentHost;
+        QSettings(AppInfo::Org, AppInfo::App).setValue("kitchen/lastHost", lastHost);
+        send({{"type", "hello"}, {"station", station}});
+        flushPending();
+        updateConnectionUi();
+        return true;
+    }
+    return false;
+}
+
 void KitchenWindow::readData() {
     lastRx.restart();
     bool changed = false;
     int fresh = 0;
 
     while (socket->canReadLine()) {
-        const auto doc = QJsonDocument::fromJson(socket->readLine());
-        if (!doc.isObject()) continue;
-        const QJsonObject j = doc.object();
-        const QString type = j["type"].toString();
-        if (type == "challenge") {
-            send({{"type", "hello"}, {"role", "kitchen"}, {"station", station},
-                  {"host", QSysInfo::machineHostName()},
-                  {"proof", Net::proof(accessCode, j["nonce"].toString())}});
-            flushPending();
+        const QByteArray line = socket->readLine();
+        if (!channel.isValid()) {
+            if (line.size() > KitchenLink::MaxHandshakeLine || !handshake(QJsonDocument::fromJson(line).object())) {
+                socket->abort();   // non è la nostra cassa: si riprova più tardi
+                discoveredHost.clear();
+                return;
+            }
+            if (denied) return;
             continue;
         }
-        if (type == "denied") {
-            handleDenied(j["reason"].toString());
+        QJsonObject j;
+        if (!channel.unwrap(line, &j)) {   // riga alterata: si ricomincia da capo
+            socket->abort();
             return;
         }
+        const QString type = j["type"].toString();
         if (type != "orders") continue;   // ping e altro: basta aver aggiornato lastRx
 
         if (j.contains("menu")) {
@@ -562,6 +631,9 @@ void KitchenWindow::readData() {
         orders = incoming;
         changed = true;
     }
+
+    const int limit = channel.isValid() ? KitchenLink::MaxCashLine : KitchenLink::MaxHandshakeLine;
+    if (socket->bytesAvailable() > limit) socket->abort();   // riga senza fine
 
     if (changed) {
         if (fresh > 0) QApplication::beep();   // nuovo ordine per questa postazione
@@ -606,7 +678,7 @@ void KitchenWindow::rebuildStations() {
         connect(b, &QPushButton::clicked, this, [this, area] {
             station = area;
             QSettings(AppInfo::Org, AppInfo::App).setValue("kitchen/station", station);
-            send({{"type", "hello"}, {"role", "kitchen"}, {"station", station}, {"host", QSysInfo::machineHostName()}});
+            send({{"type", "hello"}, {"station", station}});
             scroll->verticalScrollBar()->setValue(0);
             requestRebuild();
         });
@@ -725,7 +797,7 @@ QWidget *KitchenWindow::makeCard(const Order &o, bool completedView) {
     v->addWidget(header);
 
     if (!o.note.isEmpty()) {
-        auto *note = new QLabel(QString("✎  %1").arg(o.note));
+        auto *note = plainLabel(QString("✎  %1").arg(o.note));
         note->setObjectName("CardNote");
         note->setWordWrap(true);
         v->addWidget(note);
@@ -762,7 +834,7 @@ QWidget *KitchenWindow::makeCard(const Order &o, bool completedView) {
         qty->setProperty("done", isDone);
         qty->setMinimumWidth(40);
 
-        auto *name = new QLabel(l.name);
+        auto *name = plainLabel(l.name);
         name->setObjectName("LineName");
         name->setProperty("done", isDone);
         name->setWordWrap(true);
@@ -777,7 +849,7 @@ QWidget *KitchenWindow::makeCard(const Order &o, bool completedView) {
         row->addWidget(name, 1);
 
         if (station.isEmpty()) {   // vista "Tutte": mostra a quale postazione tocca
-            auto *tag = new QLabel(l.area);
+            auto *tag = plainLabel(l.area);
             tag->setObjectName("LineArea");
             tag->setStyleSheet(QString("background: %1;").arg(isDone ? Theme::hex("text3") : areaColor));
             row->addWidget(tag);
@@ -798,7 +870,7 @@ QWidget *KitchenWindow::makeCard(const Order &o, bool completedView) {
             others << QString("%1 %2").arg(area, o.isAreaDone(area) ? QString("✓") : QString("…"));
         }
         if (!others.isEmpty()) {
-            auto *other = new QLabel(QString("Altre postazioni:  %1").arg(others.join("   ")));
+            auto *other = plainLabel(QString("Altre postazioni:  %1").arg(others.join("   ")));
             other->setObjectName("CardOther");
             other->setWordWrap(true);
             v->addWidget(other);
@@ -859,7 +931,7 @@ void KitchenWindow::rebuildSummary() {
         c->setStyleSheet(QString("color: %1;").arg(color.name()));
         c->setMinimumWidth(44);
         c->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        auto *n = new QLabel(name);
+        auto *n = plainLabel(name);
         n->setProperty("role", "sumName");
         n->setWordWrap(true);
         h->addWidget(c);
@@ -906,7 +978,7 @@ void KitchenWindow::saveCache() const {
 
     QSaveFile file(cachePath());
     if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        file.write(Crypto::seal(cacheKey, QJsonDocument(root).toJson(QJsonDocument::Compact)));
         file.commit();
     }
 }
@@ -914,7 +986,9 @@ void KitchenWindow::saveCache() const {
 void KitchenWindow::loadCache() {
     QFile file(cachePath());
     if (!file.open(QIODevice::ReadOnly)) return;
-    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    QByteArray plain;
+    if (!Crypto::open(cacheKey, file.readAll(), &plain)) return;   // codice diverso: si aspetta la cassa
+    const QJsonObject root = QJsonDocument::fromJson(plain).object();
     project = root["project"].toString();
     session = root["session"].toString();
     for (const auto &v : root["orders"].toArray()) {

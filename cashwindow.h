@@ -6,12 +6,14 @@
 #include <QJsonObject>
 #include <QList>
 #include <QMainWindow>
+#include <QSet>
 #include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUdpSocket>
 #include "account.h"
+#include "kitchenlink.h"
 #include "product.h"
 
 class QAction;
@@ -37,6 +39,7 @@ class CashWindow : public QMainWindow {
 
 public:
     explicit CashWindow(const Session &session, QWidget *parent = nullptr);
+    ~CashWindow() override;
 
 signals:
     void logoutRequested();
@@ -109,7 +112,11 @@ private:
     // ---- rete ----
     QTcpServer server;
     QList<QTcpSocket *> kitchens;                 // solo schermi cucina che hanno dato il codice giusto
+    QSet<QTcpSocket *> guests;                    // collegati ma senza aver ancora dato il codice
+    QHash<QTcpSocket *, KitchenLink::Channel> channels;   // cifratura, una per schermo cucina
     QString kitchenCode;                          // codice di accesso alla cucina (cifrato su disco)
+    QByteArray kitchenSalt;                       // cambia a ogni avvio e a ogni nuovo codice
+    QByteArray kitchenMaster;                     // chiave ricavata dal codice
     QHash<QString, QList<qint64>> authFailures;   // tentativi sbagliati per indirizzo
     QUdpSocket beacon;
     QTimer heartbeat;
@@ -180,7 +187,9 @@ private:
     QString getHiddenDataPath() const;
     QString kitchenCodePath() const;
     bool loadKitchenCode();                 // true = ne è stato creato uno nuovo
-    void saveKitchenCode() const;
+    void createKitchenCode();
+    void deriveKitchenKey();
+    void sendTo(QTcpSocket *socket, const QByteArray &json);
     void authenticateKitchen(QTcpSocket *socket, const QJsonObject &hello);
     void denyKitchen(QTcpSocket *socket, const QString &reason);
     void loadMenu();

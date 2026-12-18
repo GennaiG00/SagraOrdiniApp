@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(SagraOrdini VERSION 0.8 LANGUAGES C CXX)
+project(SagraOrdini VERSION 0.9.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,23 +28,37 @@ set(SOURCES
         logindialog.cpp
         cashwindow.h
         cashwindow.cpp
-        cashwindow_sim.cpp
         kitchenwindow.h
         kitchenwindow.cpp
         archivedialog.h
         archivedialog.cpp
         menueditordialog.h
         menueditordialog.cpp
-        appconfig.h
         aes256.h
         crypto.h
         crypto.cpp
         account.h
         account.cpp
+        kitchenlink.h
+        kitchenlink.cpp
+        cleanup.h
+        cleanup.cpp
         qrorder.h
         qrorder.cpp
         third_party/qrcodegen/qrcodegen.hpp
         third_party/qrcodegen/qrcodegen.cpp
+)
+
+# Parti facoltative: si attivano da sole se i file sono presenti nel progetto
+set(SAGRA_HAS_SIM OFF)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cashwindow_sim.cpp")
+    set(SAGRA_HAS_SIM ON)
+    list(APPEND SOURCES cashwindow_sim.cpp)
+endif()
+set(SAGRA_HAS_QRDECODER OFF)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/qrdecoder.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/quirc/quirc.c")
+    set(SAGRA_HAS_QRDECODER ON)
+    list(APPEND SOURCES
         qrdecoder.h
         qrdecoder.cpp
         third_party/quirc/quirc.h
@@ -53,7 +67,8 @@ set(SOURCES
         third_party/quirc/decode.c
         third_party/quirc/identify.c
         third_party/quirc/version_db.c
-)
+    )
+endif()
 
 # ---------------------------------------------------------------------------
 # Icona e informazioni del programma
@@ -68,12 +83,18 @@ endif()
 
 qt_add_executable(SagraOrdini MACOSX_BUNDLE WIN32 ${SOURCES} ${APP_ICON_MAC} ${APP_ICON_WIN})
 target_link_libraries(SagraOrdini PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
-if(TARGET Qt6::Multimedia)
+if(WIN32)
+    target_link_libraries(SagraOrdini PRIVATE crypt32)   # DPAPI: codice cucina ricordato sul PC
+endif()
+if(SAGRA_HAS_SIM)
+    target_compile_definitions(SagraOrdini PRIVATE SAGRA_SIM)
+endif()
+if(TARGET Qt6::Multimedia AND SAGRA_HAS_QRDECODER)
     target_link_libraries(SagraOrdini PRIVATE Qt6::Multimedia)
     target_compile_definitions(SagraOrdini PRIVATE SAGRA_CAMERA)
     message(STATUS "Telecamera per i QR: attiva (Qt Multimedia trovato)")
 else()
-    message(STATUS "Telecamera per i QR: NON attiva (Qt Multimedia non installato): resta il lettore USB")
+    message(STATUS "Telecamera per i QR: NON attiva (manca Qt Multimedia o qrdecoder/quirc): resta il lettore USB")
 endif()
 qt_add_resources(SagraOrdini "risorse" PREFIX "/" FILES resources/icon.png)
 

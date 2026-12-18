@@ -9,6 +9,7 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUdpSocket>
+#include "kitchenlink.h"
 #include "product.h"
 
 class QButtonGroup;
@@ -28,6 +29,7 @@ class KitchenWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit KitchenWindow(const QString &accessCode, QWidget *parent = nullptr);
+    ~KitchenWindow() override;
 
 signals:
     void logoutRequested();
@@ -67,6 +69,10 @@ private:
     QTcpSocket *socket = nullptr;
     QUdpSocket *discovery = nullptr;
     QTimer *tick = nullptr;
+    QByteArray linkSalt, linkMaster;       // chiave ricavata dal codice per la cassa trovata
+    QString cashNonce, kitchenNonce;       // sfida in corso
+    KitchenLink::Channel channel;          // valido solo dopo che la cassa ha dimostrato di conoscere il codice
+    QByteArray cacheKey;                   // cifra la copia locale degli ordini
     QElapsedTimer lastRx, connectClock, retryClock, pingClock;
     bool autoDiscover = true;
     QString manualHost;
@@ -93,6 +99,7 @@ private:
     void buildUi();
     void openConnectionSettings();
     void openMenuDialog();
+    bool handshake(const QJsonObject &message);
     void handleDenied(const QString &reason);
     void updateConnectionUi();
     QString targetHost() const;

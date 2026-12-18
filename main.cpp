@@ -2,12 +2,28 @@
 #include <QIcon>
 #include <memory>
 #include "cashwindow.h"
+#include "cleanup.h"
 #include "crypto.h"
 #include "kitchenwindow.h"
 #include "logindialog.h"
 #include "theme.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 int main(int argc, char *argv[]) {
+    // Usato dal programma di disinstallazione, solo se l'utente sceglie di cancellare i dati
+    if (argc == 2 && qstrcmp(argv[1], "--cancella-dati") == 0) {
+        QCoreApplication core(argc, argv);
+        QCoreApplication::setOrganizationName("SagraOrdini");
+        QCoreApplication::setApplicationName("SagraOrdini");
+        return Cleanup::removeUserData() ? 0 : 1;
+    }
+#ifdef Q_OS_WIN
+    CreateMutexW(nullptr, FALSE, L"SagraOrdiniInEsecuzione");   // l'installer chiede di chiudere il programma aperto
+#endif
+
     QApplication app(argc, argv);
     QApplication::setOrganizationName("SagraOrdini");
     QApplication::setApplicationName("SagraOrdini");

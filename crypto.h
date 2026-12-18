@@ -17,12 +17,19 @@ QByteArray deriveKey(const QString &password, const QByteArray &salt, int iterat
 QByteArray seal(const QByteArray &key32, const QByteArray &plain);
 bool open(const QByteArray &key32, const QByteArray &sealed, QByteArray *plain);
 bool isSealed(const QByteArray &data);
+bool equal(const QByteArray &a, const QByteArray &b);   // confronto a tempo costante
+
+// Protegge un piccolo segreto da ricordare su questo PC. Su Windows usa DPAPI (leggibile solo
+// dallo stesso utente di Windows); sugli altri sistemi lo restituisce invariato.
+QByteArray protectLocal(const QByteArray &secret);
+QByteArray unprotectLocal(const QByteArray &blob);
 
 } // namespace Crypto
 
 // Lettura/scrittura dei file nella cartella nascosta .data dell'archivio.
 // Con una chiave impostata (utente collegato) i file vengono scritti cifrati;
-// i vecchi file in chiaro vengono ancora letti e saranno cifrati al primo salvataggio.
+// un file in chiaro viene rifiutato (Plain): potrebbe essere stato sostituito a mano.
+// Gli archivi delle vecchie versioni, in chiaro, si convertono una volta sola con importPlain().
 namespace DataStore {
 
 void setKey(const QByteArray &key32);   // vuota = nessuna cifratura
@@ -30,8 +37,9 @@ bool hasKey();
 
 bool write(const QString &path, const QByteArray &plain);
 
-enum class ReadStatus { Ok, Missing, Locked };   // Locked = cifrato con un'altra chiave o danneggiato
+enum class ReadStatus { Ok, Missing, Locked, Plain };   // Locked = cifrato con un'altra chiave o danneggiato
 QByteArray read(const QString &path, ReadStatus *status = nullptr);
+bool importPlain(const QString &path);   // cifra sul posto un vecchio file in chiaro
 
 } // namespace DataStore
 

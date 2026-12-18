@@ -4,13 +4,14 @@
 #include <QDialog>
 #include "account.h"
 
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QStackedWidget;
 
-// Schermata iniziale: accesso con account (cassa), creazione account,
-// password dimenticata, oppure apertura di uno schermo cucina (senza account).
+// Schermata iniziale: accesso a un profilo locale (cassa), creazione di un profilo,
+// cambio password, oppure apertura di uno schermo cucina (senza profilo).
 class LoginDialog : public QDialog {
     Q_OBJECT
 public:
@@ -27,31 +28,27 @@ private:
     QString m_kitchenCode;
 
     QStackedWidget *pages = nullptr;
+    QList<Account::Local> m_profiles;
     // accesso
-    QLineEdit *emailEdit = nullptr;
+    QComboBox *profileBox = nullptr;
     QLineEdit *passwordEdit = nullptr;
     QLabel *loginError = nullptr;
-    QPushButton *loginBtn = nullptr;
-    // registrazione
-    QLineEdit *suName = nullptr;
-    QLineEdit *suEmail = nullptr;
-    QLineEdit *suPassword = nullptr;
-    QLineEdit *suConfirm = nullptr;
-    QLabel *signupError = nullptr;
-    QPushButton *signupBtn = nullptr;
+    // nuovo profilo
+    QLineEdit *newName = nullptr;
+    QLineEdit *newPassword = nullptr;
+    QLineEdit *newConfirm = nullptr;
+    QLabel *createError = nullptr;
+    QPushButton *backBtn = nullptr;
 
     QWidget *buildLoginPage();
-    QWidget *buildSignupPage();
+    QWidget *buildCreatePage();
+    void reloadProfiles(const QString &selectUid);
     void attemptLogin();
-    void attemptSignup();
-    void forgotPassword();
+    void attemptCreate();
+    void changePassword();
     void setBusy(bool busy);
-
-    // Dopo l'accesso: sblocca (o crea) la chiave dei dati su questo PC
-    bool finishLogin(const QString &uid, const QString &email, const QString &displayName,
-                     const QString &password, bool online);
+    void enter(const Account::Local &profile, const QByteArray &key);
     void showRecoveryCode(const QString &code);
-    bool recoverAfterPasswordChange(Account::Local &local, const QString &newPassword, QByteArray *dataKey);
 };
 
 #endif

@@ -8,6 +8,11 @@
 #include <QRandomGenerator>
 #include <QSaveFile>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <wincrypt.h>
+#endif
+
 namespace {
 const QByteArray Magic("SGR1");
 constexpr int NonceSize = 16;
@@ -15,13 +20,6 @@ constexpr int MacSize = 32;
 
 QByteArray hmac(const QByteArray &key, const QByteArray &data) {
     return QMessageAuthenticationCode::hash(data, key, QCryptographicHash::Sha256);
-}
-
-bool equalConstantTime(const QByteArray &a, const QByteArray &b) {
-    if (a.size() != b.size()) return false;
-    unsigned char diff = 0;
-    for (int i = 0; i < a.size(); ++i) diff |= uchar(a[i]) ^ uchar(b[i]);
-    return diff == 0;
 }
 
 QByteArray ctr(const QByteArray &key32, const QByteArray &nonce, const QByteArray &in) {
@@ -67,11 +65,36 @@ bool open(const QByteArray &key32, const QByteArray &sealed, QByteArray *plain) 
     const QByteArray encKey = hmac(key32, "sagra-enc");
     const QByteArray macKey = hmac(key32, "sagra-mac");
     const QByteArray body = sealed.left(sealed.size() - MacSize);
-    if (!equalConstantTime(hmac(macKey, body), sealed.right(MacSize))) return false;
+    if (!equal(hmac(macKey, body), sealed.right(MacSize))) return false;
     const QByteArray nonce = body.mid(Magic.size(), NonceSize);
     if (plain) *plain = ctr(encKey, nonce, body.mid(Magic.size() + NonceSize));
     return true;
 }
+
+bool equal(const QByteArray &a, const QByteArray &b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (int i = 0; i < a.size(); ++i) diff |= uchar(a[i]) ^ uchar(b[i]);
+    return diff == 0;
+}
+
+#ifdef Q_OS_WIN
+static QByteArray dpapi(const QByteArray &data, bool protect) {
+    DATA_BLOB in{DWORD(data.size()), reinterpret_cast<BYTE *>(const_cast<char *>(data.constData()))};
+    DATA_BLOB out{0, nullptr};
+    const BOOL ok = protect ? CryptProtectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)
+                            : CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out);
+    if (!ok) return {};
+    const QByteArray result(reinterpret_cast<const char *>(out.pbData), int(out.cbData));
+    LocalFree(out.pbData);
+    return result;
+}
+QByteArray protectLocal(const QByteArray &secret) { return dpapi(secret, true); }
+QByteArray unprotectLocal(const QByteArray &blob) { return blob.isEmpty() ? QByteArray() : dpapi(blob, false); }
+#else
+QByteArray protectLocal(const QByteArray &secret) { return secret; }
+QByteArray unprotectLocal(const QByteArray &blob) { return blob; }
+#endif
 
 } // namespace Crypto
 
@@ -94,9 +117,10 @@ QByteArray read(const QString &path, ReadStatus *status) {
         return {};
     }
     const QByteArray raw = file.readAll();
-    if (!Crypto::isSealed(raw)) {   // vecchio file in chiaro
-        if (status) *status = ReadStatus::Ok;
-        return raw;
+    if (!Crypto::isSealed(raw)) {
+        const bool accepted = raw.isEmpty() || !hasKey();   // con una chiave attiva, niente file in chiaro
+        if (status) *status = accepted ? ReadStatus::Ok : ReadStatus::Plain;
+        return accepted ? raw : QByteArray();
     }
     QByteArray plain;
     if (hasKey() && Crypto::open(g_key, raw, &plain)) {
@@ -105,6 +129,14 @@ QByteArray read(const QString &path, ReadStatus *status) {
     }
     if (status) *status = ReadStatus::Locked;
     return {};
+}
+
+bool importPlain(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const QByteArray raw = file.readAll();
+    file.close();
+    return raw.isEmpty() || Crypto::isSealed(raw) || write(path, raw);
 }
 
 } // namespace DataStore

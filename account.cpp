@@ -1,18 +1,13 @@
 #include "account.h"
-#include "appconfig.h"
 #include "crypto.h"
 
 #include <QDir>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QUrl>
+#include <algorithm>
 
 QString Session::folderName() const {
     QString name = displayName;
@@ -26,58 +21,13 @@ namespace Account {
 
 namespace {
 
-const char *IdentityBase = "https://identitytoolkit.googleapis.com/v1/accounts:";
-
-Reply post(const QString &method, const QJsonObject &payload) {
-    QNetworkAccessManager nam;
-    QNetworkRequest request(QUrl(QString("%1%2?key=%3").arg(IdentityBase, method, AppConfig::FirebaseApiKey)));
-    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    request.setRawHeader("X-Firebase-Locale", "it");   // email di Firebase in italiano
-    request.setTransferTimeout(15000);
-
-    QNetworkReply *reply = nam.post(request, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    QEventLoop loop;
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    loop.exec();
-
-    Reply out;
-    const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
-    const QByteArray data = reply->readAll();
-    reply->deleteLater();
-
-    if (!status.isValid()) {   // nessuna risposta HTTP: rete assente o server irraggiungibile
-        out.network = true;
-        out.code = "NETWORK";
-        return out;
-    }
-    out.body = QJsonDocument::fromJson(data).object();
-    if (status.toInt() == 200) {
-        out.ok = true;
-        return out;
-    }
-    const QString msg = out.body["error"].toObject()["message"].toString();
-    out.code = msg.section(" : ", 0, 0).trimmed();
-    if (msg.startsWith("API key not valid")) out.code = "API_KEY_INVALID";
-    if (out.code.isEmpty()) out.code = QString("HTTP_%1").arg(status.toInt());
-    return out;
-}
+constexpr int Iterations = 600000;         // PBKDF2 per password e codice di recupero
+constexpr int LegacyIterations = 120000;   // profili creati prima della versione 0.9
 
 QString accountsDir() {
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/accounts";
     QDir().mkpath(dir);
     return dir;
-}
-
-Local fromJson(const QJsonObject &o) {
-    Local l;
-    l.exists = true;
-    l.uid = o["uid"].toString();
-    l.email = o["email"].toString();
-    l.displayName = o["displayName"].toString();
-    l.lastOnline = QDateTime::fromString(o["lastOnline"].toString(), Qt::ISODate);
-    l.blocked = o["blocked"].toBool();
-    l.vault = o["vault"].toObject();
-    return l;
 }
 
 QString normalizeCode(const QString &code) {
@@ -89,80 +39,43 @@ QString normalizeCode(const QString &code) {
 QByteArray b64(const QString &s) { return QByteArray::fromBase64(s.toLatin1()); }
 QString b64(const QByteArray &b) { return QString::fromLatin1(b.toBase64()); }
 
+int iterations(const QJsonObject &vault, const char *key) {
+    return qBound(LegacyIterations, vault[QLatin1String(key)].toInt(LegacyIterations), 5000000);
+}
+
 } // namespace
 
-bool isConfigured() { return QString(AppConfig::FirebaseApiKey).trimmed().size() > 10; }
-
-QString Reply::message() const {
-    if (ok) return QString();
-    if (network) return "Nessuna connessione a internet (o server non raggiungibile).";
-    if (code == "EMAIL_EXISTS") return "Esiste già un account con questa email.";
-    if (code == "INVALID_EMAIL" || code == "MISSING_EMAIL") return "L'indirizzo email non è valido.";
-    if (code == "WEAK_PASSWORD") return "Password troppo debole: usa almeno 6 caratteri (meglio 8 o più).";
-    if (code == "MISSING_PASSWORD") return "Scrivi la password.";
-    if (code == "INVALID_LOGIN_CREDENTIALS" || code == "EMAIL_NOT_FOUND" || code == "INVALID_PASSWORD")
-        return "Email o password non corretti.";
-    if (code == "USER_DISABLED") return "Questo account è stato bloccato. Contatta l'assistenza.";
-    if (code == "TOO_MANY_ATTEMPTS_TRY_LATER") return "Troppi tentativi: riprova tra qualche minuto.";
-    if (code == "OPERATION_NOT_ALLOWED")
-        return "L'accesso con email e password non è attivo nel progetto Firebase (vedi ACCOUNT_SETUP.md).";
-    if (code == "API_KEY_INVALID") return "Chiave Firebase non valida: controlla appconfig.h.";
-    return QString("Il server ha risposto con un errore (%1). Riprova.").arg(code);
-}
-
-Reply signUp(const QString &email, const QString &password) {
-    return post("signUp", {{"email", email}, {"password", password}, {"returnSecureToken", true}});
-}
-
-Reply signIn(const QString &email, const QString &password) {
-    return post("signInWithPassword", {{"email", email}, {"password", password}, {"returnSecureToken", true}});
-}
-
-Reply setDisplayName(const QString &idToken, const QString &name) {
-    return post("update", {{"idToken", idToken}, {"displayName", name}, {"returnSecureToken", false}});
-}
-
-Reply sendVerifyEmail(const QString &idToken) {
-    return post("sendOobCode", {{"requestType", "VERIFY_EMAIL"}, {"idToken", idToken}});
-}
-
-Reply sendPasswordReset(const QString &email) {
-    return post("sendOobCode", {{"requestType", "PASSWORD_RESET"}, {"email", email}});
-}
-
-// ---------------------------------------------------------------------------
-Local loadByUid(const QString &uid) {
-    QFile f(accountsDir() + "/" + uid + ".json");
-    if (uid.isEmpty() || !f.open(QIODevice::ReadOnly)) return {};
-    return fromJson(QJsonDocument::fromJson(f.readAll()).object());
-}
-
-Local loadByEmail(const QString &email) {
+QList<Local> all() {
+    static const QRegularExpression validId("^[A-Za-z0-9_-]{6,128}$");
+    QList<Local> list;
     QDir dir(accountsDir());
     for (const QString &name : dir.entryList({"*.json"}, QDir::Files)) {
         QFile f(dir.filePath(name));
         if (!f.open(QIODevice::ReadOnly)) continue;
-        const Local l = fromJson(QJsonDocument::fromJson(f.readAll()).object());
-        if (l.email.compare(email, Qt::CaseInsensitive) == 0) return l;
+        const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        Local l;
+        l.uid = o["uid"].toString();
+        l.displayName = o["displayName"].toString();
+        l.vault = o["vault"].toObject();
+        if (l.displayName.isEmpty()) l.displayName = "Profilo " + l.uid.left(6);
+        // L'id finisce nei percorsi dei file: si accetta solo se corrisponde al nome del file
+        if (l.vault.isEmpty() || name != l.uid + ".json" || !validId.match(l.uid).hasMatch()) continue;
+        list << l;
     }
-    return {};
+    std::sort(list.begin(), list.end(), [](const Local &a, const Local &b) {
+        return a.displayName.compare(b.displayName, Qt::CaseInsensitive) < 0;
+    });
+    return list;
 }
 
-void save(const Local &l) {
-    const QJsonObject o{{"uid", l.uid},
-                        {"email", l.email},
-                        {"displayName", l.displayName},
-                        {"lastOnline", l.lastOnline.toString(Qt::ISODate)},
-                        {"blocked", l.blocked},
-                        {"vault", l.vault}};
+bool save(const Local &l) {
+    const QJsonObject o{{"uid", l.uid}, {"displayName", l.displayName}, {"vault", l.vault}};
+    const QByteArray data = QJsonDocument(o).toJson();
     QSaveFile f(accountsDir() + "/" + l.uid + ".json");
-    if (f.open(QIODevice::WriteOnly)) {
-        f.write(QJsonDocument(o).toJson());
-        f.commit();
-    }
+    return f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.commit();
 }
 
-QString createVault(Local &l, const QString &password, QByteArray *dataKey) {
+Local create(const QString &displayName, const QString &password, QByteArray *dataKey, QString *recoveryCode) {
     const QByteArray key = Crypto::randomBytes(32);
 
     static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // niente 0/O e 1/I
@@ -173,33 +86,40 @@ QString createVault(Local &l, const QString &password, QByteArray *dataKey) {
         code += QChar(alphabet[uchar(rnd[i]) % 32]);
     }
 
-    const QByteArray saltPw = Crypto::randomBytes(16);
+    Local l;
+    l.uid = QString::fromLatin1(Crypto::randomBytes(16).toHex());
+    l.displayName = displayName;
     const QByteArray saltRc = Crypto::randomBytes(16);
     l.vault = QJsonObject{
-        {"v", 1},
-        {"saltPw", b64(saltPw)},
-        {"keyPw", b64(Crypto::seal(Crypto::deriveKey(password, saltPw), key))},
+        {"v", 2},
         {"saltRc", b64(saltRc)},
-        {"keyRc", b64(Crypto::seal(Crypto::deriveKey(normalizeCode(code), saltRc), key))},
+        {"iterRc", Iterations},
+        {"keyRc", b64(Crypto::seal(Crypto::deriveKey(normalizeCode(code), saltRc, Iterations), key))},
     };
-    if (dataKey) *dataKey = key;
-    return code;
+    rewrapWithPassword(l, password, key);
+    *dataKey = key;
+    *recoveryCode = code;
+    return l;
 }
 
 bool unlockWithPassword(const Local &l, const QString &password, QByteArray *dataKey) {
-    const QByteArray kek = Crypto::deriveKey(password, b64(l.vault["saltPw"].toString()));
+    const QByteArray kek = Crypto::deriveKey(password, b64(l.vault["saltPw"].toString()), iterations(l.vault, "iterPw"));
     return Crypto::open(kek, b64(l.vault["keyPw"].toString()), dataKey);
 }
 
 bool unlockWithRecoveryCode(const Local &l, const QString &code, QByteArray *dataKey) {
-    const QByteArray kek = Crypto::deriveKey(normalizeCode(code), b64(l.vault["saltRc"].toString()));
+    const QByteArray kek =
+        Crypto::deriveKey(normalizeCode(code), b64(l.vault["saltRc"].toString()), iterations(l.vault, "iterRc"));
     return Crypto::open(kek, b64(l.vault["keyRc"].toString()), dataKey);
 }
 
 void rewrapWithPassword(Local &l, const QString &password, const QByteArray &dataKey) {
     const QByteArray saltPw = Crypto::randomBytes(16);
     l.vault["saltPw"] = b64(saltPw);
-    l.vault["keyPw"] = b64(Crypto::seal(Crypto::deriveKey(password, saltPw), dataKey));
+    l.vault["iterPw"] = Iterations;
+    l.vault["keyPw"] = b64(Crypto::seal(Crypto::deriveKey(password, saltPw, Iterations), dataKey));
 }
+
+bool needsRewrap(const Local &l) { return iterations(l.vault, "iterPw") < Iterations; }
 
 } // namespace Account
